@@ -3,6 +3,7 @@ package config
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -878,16 +879,25 @@ func (c Config) ResolveKeyBindings() KeyBindingsConfig {
 	return ResolveKeyBindings(c.KeyBindings)
 }
 
+// fingerprintInput is the hashed view of a Config: the provider identity that
+// the running server actually uses, plus the settings that change how a client
+// renders. It is serialized as JSON — the previous fmt.Sprintf("%+v") ignored
+// the struct tags and produced a positional dump that changed whenever a field
+// was added, which is not a contract worth pinning.
 type fingerprintInput struct {
-	Type                    string `json:"type"`
-	APIKeyEnv               string `json:"api_key_env"`
-	Timeout                 int    `json:"timeout"`
-	Proxy                   bool   `json:"proxy"`
-	OpenAIBaseURL           string `json:"openai_base_url,omitempty"`
-	OpenAIModel             string `json:"openai_model,omitempty"`
-	DeepLBaseURL            string `json:"deepl_base_url,omitempty"`
-	LibreTranslateBaseURL   string `json:"libretranslate_base_url,omitempty"`
-	LibreTranslateAPIKeyEnv string `json:"libretranslate_api_key_env,omitempty"`
+	Type    string `json:"type"`
+	Timeout int    `json:"timeout"`
+	Proxy   bool   `json:"proxy"`
+	// APIKeyEnv is included per active provider only (below), because that is
+	// where the variable name actually lives for each type.
+	APIKeyEnv string `json:"api_key_env,omitempty"`
+	// Exactly one provider block is populated, selected by Type. Fields of
+	// providers that are not in use never reach the hash: editing an unused
+	// [provider.openai] model must not invalidate a running deepl server.
+	OpenAI         *OpenAIConfig         `json:"openai,omitempty"`
+	Google         *GoogleConfig         `json:"google,omitempty"`
+	DeepL          *DeepLConfig          `json:"deepl,omitempty"`
+	LibreTranslate *LibreTranslateConfig `json:"libretranslate,omitempty"`
 	// Appearance and keybindings are part of the fingerprint: a client whose
 	// TUI would render or bind keys differently from the running server must
 	// not attach to it. The translation system prompt is part of it too: it
@@ -897,32 +907,64 @@ type fingerprintInput struct {
 	// every request, not provider identity.
 	Appearance  AppearanceConfig  `json:"appearance"`
 	KeyBindings KeyBindingsConfig `json:"keybindings"`
-	// TranslationSystemPrompt is the resolved translation.system_prompt
-	// (empty → DefaultSystemPrompt happens at Load, so omitted and
-	// explicit-default configs hash identically).
+	// TranslationSystemPrompt is the resolved translation.system_prompt.
 	TranslationSystemPrompt string `json:"translation_system_prompt"`
 }
 
+// Fingerprint identifies the configuration a server was started with, so a
+// client can refuse to attach to a server that would behave differently.
+//
+// Two invariants make it trustworthy:
+//
+//   - Omitted and explicitly-default fields hash the same, because Normalize
+//     resolves both to the same value before anything is hashed.
+//   - Only the active provider's block participates, so a config change that
+//     cannot affect the running process does not invalidate it.
+//
+// Fingerprint works on a copy: it never mutates the receiver.
 func (c Config) Fingerprint() string {
+	c.Normalize()
+
 	input := fingerprintInput{
-		Type:      c.Provider.Type,
-		APIKeyEnv: c.Provider.APIKeyEnv,
-		Timeout:   c.Provider.Timeout,
+		Type:    c.Provider.Type,
+		Timeout: c.Provider.Timeout,
 		// Proxy is deliberately part of the fingerprint: proxy=true and
 		// proxy=false leave the process through different network egresses,
 		// so a client and server disagreeing on it must not share a socket.
 		Proxy:                   c.Provider.Proxy,
-		OpenAIBaseURL:           c.Provider.OpenAI.BaseURL,
-		OpenAIModel:             c.Provider.OpenAI.Model,
-		DeepLBaseURL:            c.Provider.DeepL.BaseURL,
-		LibreTranslateBaseURL:   c.Provider.LibreTranslate.BaseURL,
-		LibreTranslateAPIKeyEnv: c.Provider.LibreTranslate.APIKeyEnv,
 		Appearance:              c.Appearance,
 		KeyBindings:             c.KeyBindings,
 		TranslationSystemPrompt: c.Translation.SystemPrompt,
 	}
 
-	h := sha256.Sum256([]byte(fmt.Sprintf("%+v", input)))
+	switch c.Provider.Type {
+	case "openai-compatible":
+		input.APIKeyEnv = c.Provider.APIKeyEnv
+		block := c.Provider.OpenAI
+		input.OpenAI = &block
+	case "google":
+		input.APIKeyEnv = c.Provider.APIKeyEnv
+		block := c.Provider.Google
+		input.Google = &block
+	case "deepl":
+		input.APIKeyEnv = c.Provider.APIKeyEnv
+		block := c.Provider.DeepL
+		input.DeepL = &block
+	case "libretranslate":
+		// LibreTranslate reads its key variable from its own section (the
+		// one Normalize resolved), not the top-level field.
+		block := c.Provider.LibreTranslate
+		input.LibreTranslate = &block
+	}
+
+	data, err := json.Marshal(input)
+	if err != nil {
+		// Every field is a plain string/bool/int/slice: marshalling cannot
+		// fail. Fall back to the type name rather than panicking in a server
+		// process.
+		data = []byte(c.Provider.Type)
+	}
+	h := sha256.Sum256(data)
 	return hex.EncodeToString(h[:])
 }
 
