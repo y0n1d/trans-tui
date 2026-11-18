@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/BurntSushi/toml"
 )
@@ -594,6 +595,9 @@ func Load(path string) (Config, error) {
 		}
 	}
 
+	if err := rejectUnknownKeys(md); err != nil {
+		return Config{}, err
+	}
 	resetProviderDefaultsForReplacedType(&cfg, md)
 	cfg.Normalize()
 	if err := cfg.Validate(); err != nil {
@@ -623,6 +627,22 @@ func resetProviderDefaultsForReplacedType(cfg *Config, md toml.MetaData) {
 	if !md.IsDefined("provider", "api_key_env") {
 		cfg.Provider.APIKeyEnv = ""
 	}
+}
+
+// rejectUnknownKeys turns silently ignored TOML into a load error. Without
+// this, a typo like transparent_bg = true or [keybinding] falls back to the
+// defaults with no diagnostic at all, which is very hard to debug. The error
+// names every undecoded key, in the stable order the parser reports them.
+func rejectUnknownKeys(md toml.MetaData) error {
+	keys := md.Undecoded()
+	if len(keys) == 0 {
+		return nil
+	}
+	names := make([]string, len(keys))
+	for i, k := range keys {
+		names[i] = k.String()
+	}
+	return fmt.Errorf("unknown configuration key(s): %s", strings.Join(names, ", "))
 }
 
 // Default API key environment variable names per provider type. These used to
@@ -745,14 +765,56 @@ func (c *Config) normalizeOCR() {
 	}
 }
 
+// Valid provider and OCR provider types. Kept as explicit lists so Validate
+// and the runtime's provider switch cannot drift apart silently.
+var (
+	validProviderTypes    = []string{"openai-compatible", "google", "deepl", "libretranslate"}
+	validOCRProviderTypes = []string{"baidu"}
+)
+
 func (c Config) Validate() error {
 	if c.Provider.Type == "" {
 		return fmt.Errorf("provider type is required")
+	}
+	if !contains(validProviderTypes, c.Provider.Type) {
+		return fmt.Errorf("unknown provider type %q (supported: %s)",
+			c.Provider.Type, strings.Join(validProviderTypes, ", "))
+	}
+	if !contains(validOCRProviderTypes, c.OCR.Provider) {
+		return fmt.Errorf("unknown ocr provider %q (supported: %s)",
+			c.OCR.Provider, strings.Join(validOCRProviderTypes, ", "))
+	}
+	if c.Provider.Timeout < 0 {
+		return fmt.Errorf("provider.timeout must not be negative (got %d)", c.Provider.Timeout)
+	}
+	if c.OCR.Timeout < 0 {
+		return fmt.Errorf("ocr.timeout must not be negative (got %d)", c.OCR.Timeout)
+	}
+	for _, a := range []struct {
+		name        string
+		left, right int
+	}{
+		{"header", c.Appearance.Header.PaddingLeft, c.Appearance.Header.PaddingRight},
+		{"status_bar", c.Appearance.StatusBar.PaddingLeft, c.Appearance.StatusBar.PaddingRight},
+	} {
+		if a.left < 0 || a.right < 0 {
+			return fmt.Errorf("appearance.%s padding must not be negative (got left=%d right=%d)",
+				a.name, a.left, a.right)
+		}
 	}
 	if err := c.KeyBindings.Validate(); err != nil {
 		return err
 	}
 	return nil
+}
+
+func contains(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
 }
 
 // DefaultKeyBindings returns the program's hardcoded default key bindings.
@@ -783,6 +845,14 @@ func (kb KeyBindingsConfig) Validate() error {
 	for _, a := range kb.actions() {
 		if len(*a.keys) == 0 {
 			return fmt.Errorf("keybindings.%s must not be empty", a.name)
+		}
+		// A whitespace-only key is not a Bubble Tea key name: it would pass
+		// the length check but can never match a key press, silently
+		// disabling the action.
+		for _, k := range *a.keys {
+			if strings.TrimSpace(k) == "" {
+				return fmt.Errorf("keybindings.%s contains a blank key", a.name)
+			}
 		}
 	}
 	return nil
