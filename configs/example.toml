@@ -7,17 +7,31 @@ type = "openai-compatible"
 api_key_env = "OPENAI_API_KEY"
 timeout = 30
 
+# Proxy for API requests:
+#   true  = use the environment proxy (HTTP_PROXY / HTTPS_PROXY / NO_PROXY)
+#           when those are set; without them requests go direct
+#   false = always connect directly, ignoring HTTP_PROXY / HTTPS_PROXY
+# true does not force traffic through a proxy — no environment proxy means
+# a direct connection either way.
+proxy = true
+
 [provider.openai]
 base_url = "https://api.openai.com/v1"
 model = "gpt-4o-mini"
 
 # --- Google Cloud Translation ---
+# api_key_env defaults to GOOGLE_TRANSLATE_API_KEY when omitted.
 # [provider]
 # type = "google"
 # api_key_env = "GOOGLE_TRANSLATE_API_KEY"
 # timeout = 30
+#
+# [provider.google]
+# base_url = "https://translation.googleapis.com/language/translate/v2"
 
 # --- LibreTranslate (self-hosted) ---
+# api_key_env is optional; the top-level [provider].api_key_env is inherited
+# when the sub-section does not set its own.
 # [provider]
 # type = "libretranslate"
 # timeout = 30
@@ -29,6 +43,9 @@ model = "gpt-4o-mini"
 # --- DeepL ---
 # Free plan:  api-free.deepl.com
 # Pro plan:   api.deepl.com
+# api_key_env defaults to DEEPL_API_KEY when omitted.
+# The provider appends "/v2/translate" to base_url, so it must NOT include
+# "/v2" — api-free.deepl.com/v2 would become api-free.deepl.com/v2/v2/translate.
 # [provider]
 # type = "deepl"
 # api_key_env = "DEEPL_API_KEY"
@@ -39,7 +56,8 @@ model = "gpt-4o-mini"
 
 [translation]
 source_lang = "auto"
-target_lang = "zh"
+# "auto" = Chinese input is translated to English, anything else to Chinese.
+target_lang = "auto"
 
 # Base system prompt for LLM translation (openai-compatible only; google /
 # deepl / libretranslate use structured APIs and ignore this field). It
