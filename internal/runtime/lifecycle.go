@@ -20,6 +20,12 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
+// newProvider builds the translator for cfg.Provider.Type.
+//
+// Every default (api_key_env per type, base URLs, timeout) is already resolved
+// by config.Normalize, so this function only reads fields — it never invents
+// fallbacks. Duplicating them here is exactly how the OPENAI_API_KEY default
+// used to leak into google/deepl configs.
 func newProvider(cfg config.Config) (translator.Translator, error) {
 	switch cfg.Provider.Type {
 	case "openai-compatible":
@@ -37,19 +43,16 @@ func newProvider(cfg config.Config) (translator.Translator, error) {
 			SystemPrompt: cfg.Translation.SystemPrompt,
 		}), nil
 	case "google":
-		apiKeyEnv := cfg.Provider.APIKeyEnv
-		if apiKeyEnv == "" {
-			apiKeyEnv = "GOOGLE_TRANSLATE_API_KEY"
-		}
-		return translator.NewGoogleProvider("", apiKeyEnv, cfg.Provider.Timeout, cfg.Provider.Proxy), nil
+		return translator.NewGoogleProvider(
+			cfg.Provider.Google.BaseURL,
+			cfg.Provider.APIKeyEnv,
+			cfg.Provider.Timeout,
+			cfg.Provider.Proxy,
+		), nil
 	case "deepl":
-		apiKeyEnv := cfg.Provider.APIKeyEnv
-		if apiKeyEnv == "" {
-			apiKeyEnv = "DEEPL_API_KEY"
-		}
 		return translator.NewDeepLProvider(
 			cfg.Provider.DeepL.BaseURL,
-			apiKeyEnv,
+			cfg.Provider.APIKeyEnv,
 			cfg.Provider.Timeout,
 			cfg.Provider.Proxy,
 		), nil
@@ -63,10 +66,6 @@ func newProvider(cfg config.Config) (translator.Translator, error) {
 	default:
 		return nil, fmt.Errorf("unknown provider type: %s", cfg.Provider.Type)
 	}
-}
-
-func SocketPath() string {
-	return config.DefaultConfig().SocketPath
 }
 
 func isAlive(socketPath string) bool {
