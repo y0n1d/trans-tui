@@ -16,7 +16,12 @@ set -e
 TMPDIR="${XDG_RUNTIME_DIR:-/tmp}/trans-tui"
 mkdir -p "$TMPDIR"
 IMG="$(mktemp "$TMPDIR/screenshot-XXXXXX.png")"
-trap 'rm -f "$IMG"' EXIT
+# TEXTFILE carries the OCR result into whatever runs next. It must be a file,
+# not an exported variable: a dense screenshot page produces OCR text well
+# beyond the ~128 KiB a single argument+environment may hold (E2BIG, exit
+# 126), while a file has no size limit. Same lifetime as the screenshot.
+TEXTFILE="$(mktemp "$TMPDIR/ocr-text-XXXXXX")"
+trap 'rm -f "$IMG" "$TEXTFILE"' EXIT
 
 # Stage 1: capture region to file (no foot window)
 GEOM="$(slurp)" || exit 0  # slurp cancelled → exit silently
@@ -25,14 +30,15 @@ grim -g "$GEOM" - > "$IMG"
 # Stage 2: OCR before opening anything. trans-ocr reads the file directly
 # (no pipe to -). On error it has already printed the reason to stderr; an
 # empty result (blank region, nothing recognized) means nothing to translate.
-TEXT="$(trans-ocr "$IMG")" || exit 1
-[ -n "$TEXT" ] || exit 0
+trans-ocr "$IMG" > "$TEXTFILE" || exit 1
+[ -s "$TEXTFILE" ] || exit 0
 
-# Stage 3: translate, reusing the existing TUI if possible. The text rides in
-# an environment variable so the inner sh -c never re-parses it as shell input.
-export TEXT
+# Stage 3: translate, reusing the existing TUI if possible. The text is piped
+# from the file, so neither the command line nor the environment ever carries
+# it: the inner sh -c reads the file itself, which stays correct at any size.
 if trans-tui --check-running >/dev/null 2>&1; then
-    printf '%s\n' "$TEXT" | trans-tui
+    trans-tui < "$TEXTFILE"
 else
-    footclient -E --override key-bindings.clipboard-copy=none --title=Translate sh -c 'printf "%s\n" "$TEXT" | trans-tui'
+    footclient -E --override key-bindings.clipboard-copy=none --title=Translate \
+        sh -c 'trans-tui < "$1"' sh "$TEXTFILE"
 fi
