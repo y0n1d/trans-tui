@@ -180,6 +180,13 @@ func (m Model) handleTranslationStarted(msg core.TranslationStartedMsg) (Model, 
 	return m, nil
 }
 
+// handleTranslationSuperseded is the no-op handler for an abandoned
+// translation. Loading, Error and LastFailed belong to the newer request that
+// superseded this one, so touching any of them here would corrupt its state.
+func (m Model) handleTranslationSuperseded() (Model, tea.Cmd) {
+	return m, nil
+}
+
 func (m Model) handleTranslationResult(msg core.TranslationResultMsg) (Model, tea.Cmd) {
 	record := core.TranslationRecord{
 		ID:          msg.RequestID,

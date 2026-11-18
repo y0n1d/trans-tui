@@ -255,6 +255,18 @@ func newIPCHandler(cfg config.Config, svc *core.Service, ipcCh chan<- tea.Msg) f
 			TargetLang: req.TargetLang,
 		})
 		if err != nil {
+			// A superseded request must not reach the TUI as an error: the
+			// newer request is still running and owns Loading, the error
+			// panel and LastFailed. Only the still-waiting client of this
+			// (cancelled) request learns what happened to it.
+			if errors.Is(err, core.ErrSuperseded) {
+				return ipc.Response{
+					Version:   ipc.ProtocolVersion,
+					RequestID: req.RequestID,
+					OK:        false,
+					Error:     core.ErrSuperseded.Error(),
+				}
+			}
 			ipcCh <- core.TranslationErrorMsg{
 				RequestID:  req.RequestID,
 				Source:     req.Text,

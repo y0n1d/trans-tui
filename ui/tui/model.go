@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"math"
 	"time"
 
@@ -178,6 +179,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case core.TranslationResultMsg:
 		return m.handleTranslationResult(msg)
 
+	case core.TranslationSupersededMsg:
+		return m.handleTranslationSuperseded()
+
 	case core.TranslationErrorMsg:
 		return m.handleTranslationError(msg)
 
@@ -255,6 +259,13 @@ func (m Model) handleInitialTranslation() (Model, tea.Cmd) {
 			TargetLang: tgtLang,
 		})
 		if err != nil {
+			// Superseded means a newer translation took over. That request
+			// owns Loading and the error panel now; surfacing this one would
+			// clear the spinner while the real request is still running and
+			// show a misleading red error.
+			if errors.Is(err, core.ErrSuperseded) {
+				return core.TranslationSupersededMsg{}
+			}
 			return core.TranslationErrorMsg{
 				Source:     text,
 				Error:      err.Error(),
@@ -476,6 +487,13 @@ func (m Model) translateText(text, srcLang, tgtLang string) tea.Cmd {
 			TargetLang: tgtLang,
 		})
 		if err != nil {
+			// Superseded means a newer translation took over. That request
+			// owns Loading and the error panel now; surfacing this one would
+			// clear the spinner while the real request is still running and
+			// show a misleading red error.
+			if errors.Is(err, core.ErrSuperseded) {
+				return core.TranslationSupersededMsg{}
+			}
 			return core.TranslationErrorMsg{
 				Source:     text,
 				Error:      err.Error(),
