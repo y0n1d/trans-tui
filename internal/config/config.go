@@ -859,6 +859,18 @@ func (c Config) Validate() error {
 				a.name, a.left, a.right)
 		}
 	}
+	// An explicitly empty language is not "auto" — ResolveTargetLang only
+	// special-cases "auto", and the providers do not agree on what "" means
+	// (openai-compatible silently omits the sentence; google and deepl send
+	// an empty target to the API and the request fails there with the
+	// provider's own message). Reject it at load time with a name the user
+	// can find in their config file.
+	if c.Translation.SourceLang == "" {
+		return fmt.Errorf("translation.source_lang must not be empty (use \"auto\" or a language code)")
+	}
+	if c.Translation.TargetLang == "" {
+		return fmt.Errorf("translation.target_lang must not be empty (use \"auto\" or a language code)")
+	}
 	if err := c.KeyBindings.Validate(); err != nil {
 		return err
 	}

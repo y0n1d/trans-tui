@@ -203,6 +203,36 @@ func TestValidateAcceptsDefaultConfig(t *testing.T) {
 	}
 }
 
+// An explicitly empty language is not "auto": ResolveTargetLang special-cases
+// only "auto", and the providers disagree on what "" means (openai-compatible
+// silently omits the sentence; google/deepl send an empty target to the API
+// and fail there). The config file is the right place to catch it.
+func TestValidateRejectsEmptyLanguages(t *testing.T) {
+	cases := []struct {
+		name string
+		toml string
+	}{
+		{"empty source_lang", "[provider]\ntype = \"deepl\"\n\n[translation]\nsource_lang = \"\"\ntarget_lang = \"en\"\n"},
+		{"empty target_lang", "[provider]\ntype = \"deepl\"\n\n[translation]\nsource_lang = \"auto\"\ntarget_lang = \"\"\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Load(writeTempConfig(t, tc.toml))
+			if err == nil {
+				t.Fatal("Load accepted an empty language")
+			}
+			if !strings.Contains(err.Error(), "must not be empty") {
+				t.Errorf("error = %q, want it to name the empty language", err)
+			}
+		})
+	}
+
+	// "auto" and explicit codes stay valid.
+	if _, err := Load(writeTempConfig(t, "[provider]\ntype = \"deepl\"\n\n[translation]\nsource_lang = \"auto\"\ntarget_lang = \"en\"\n")); err != nil {
+		t.Errorf("Load rejected auto/en: %v", err)
+	}
+}
+
 // Validate must not reject a legitimate zero timeout: it means "unset" and
 // Normalize resolves it to the default before Validate runs in Load.
 func TestValidateAcceptsZeroTimeout(t *testing.T) {
