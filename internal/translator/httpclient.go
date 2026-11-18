@@ -1,9 +1,46 @@
 package translator
 
 import (
+	"fmt"
+	"io"
 	"net/http"
 	"time"
 )
+
+// maxResponseBody bounds how much of a provider response is read. A
+// translation is a few kilobytes; anything approaching this limit is a
+// gateway error page or a misbehaving peer, and reading it unbounded lets a
+// single request exhaust memory.
+const maxResponseBody = 1 << 20 // 1 MiB
+
+// maxErrorSnippet bounds how much of a non-200 body is quoted in an error.
+// Provider error pages can be large HTML documents, and the message is shown
+// in the TUI's error panel (and in the IPC response).
+const maxErrorSnippet = 512
+
+// readBody reads at most maxResponseBody bytes from r. It returns an error
+// (rather than a silently truncated body) when the response is larger, so a
+// truncated body is never parsed as if it were complete JSON.
+func readBody(r io.Reader) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, maxResponseBody+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxResponseBody {
+		return nil, fmt.Errorf("response body exceeds %d bytes", maxResponseBody)
+	}
+	return data, nil
+}
+
+// errorSnippet renders a response body for an error message: valid UTF-8 is
+// preferred, and the result is capped at maxErrorSnippet bytes so a large
+// error page cannot flood the error panel.
+func errorSnippet(body []byte) string {
+	if len(body) > maxErrorSnippet {
+		body = body[:maxErrorSnippet]
+	}
+	return string(body)
+}
 
 // newHTTPClient builds the HTTP client used by the translator providers.
 //

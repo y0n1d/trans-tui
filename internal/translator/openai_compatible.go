@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -130,13 +129,13 @@ func (p *OpenAICompatibleProvider) Translate(ctx context.Context, req Translatio
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := readBody(resp.Body)
 	if err != nil {
 		return TranslationResult{}, fmt.Errorf("failed to read response body: %w", err)
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return TranslationResult{}, fmt.Errorf("API returned status %d: %s", resp.StatusCode, string(respBody))
+		return TranslationResult{}, fmt.Errorf("API returned status %d: %s", resp.StatusCode, errorSnippet(respBody))
 	}
 
 	var openaiResp openaiResponse

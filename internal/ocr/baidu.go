@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -128,14 +127,14 @@ func (b *baiduOCR) Recognize(ctx context.Context, image []byte) (string, error) 
 	defer resp.Body.Close()
 
 	// Read response body.
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBody(resp.Body)
 	if err != nil {
 		return "", fmt.Errorf("failed to read response body: %w", err)
 	}
 
 	// Check HTTP status.
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("OCR request failed with status %d: %s", resp.StatusCode, string(body))
+		return "", fmt.Errorf("OCR request failed with status %d: %s", resp.StatusCode, errorSnippet(body))
 	}
 
 	// Parse response.
@@ -180,13 +179,13 @@ func (b *baiduOCR) getAccessToken(ctx context.Context) (string, error) {
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBody(resp.Body)
 	if err != nil {
 		return "", fmt.Errorf("failed to read token response body: %w", err)
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("token request failed with status %d: %s", resp.StatusCode, string(body))
+		return "", fmt.Errorf("token request failed with status %d: %s", resp.StatusCode, errorSnippet(body))
 	}
 
 	var tokenResp baiduTokenResponse
