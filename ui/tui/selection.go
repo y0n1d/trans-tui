@@ -10,7 +10,6 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/aymanbagabas/go-osc52/v2"
 	xansi "github.com/charmbracelet/x/ansi"
-	"github.com/mattn/go-runewidth"
 	"github.com/y0n1d/trans-tui/internal/core"
 )
 
@@ -353,8 +352,8 @@ func (m *Model) buildSemanticMap(records []core.TranslationRecord, viewportWidth
 // system. It:
 //   - converts CRLF and lone CR to LF (a bare '\r' inside a bordered line
 //     makes the terminal return to column 0 and overwrite the border),
-//   - expands tabs to spaces so runewidth, lipgloss and the terminal agree on
-//     tab width.
+//   - expands tabs to spaces so the semantic map, lipgloss and the terminal
+//     agree on tab width.
 func sanitizeDisplay(text string) string {
 	if !strings.ContainsAny(text, "\r\t") {
 		return text
@@ -365,18 +364,33 @@ func sanitizeDisplay(text string) string {
 	var b strings.Builder
 	b.Grow(len(text))
 	col := 0
-	for _, r := range text {
+	rest := text
+	for len(rest) > 0 {
+		r, size := utf8.DecodeRuneInString(rest)
 		switch r {
 		case '\n':
 			b.WriteRune(r)
+			rest = rest[size:]
 			col = 0
 		case '\t':
 			n := 8 - (col % 8)
 			b.WriteString(strings.Repeat(" ", n))
+			rest = rest[size:]
 			col += n
 		default:
-			b.WriteRune(r)
-			col += runewidth.RuneWidth(r)
+			// Advance by whole grapheme clusters and measure them with the
+			// same width model as everything else here (and as lipgloss).
+			// Per-rune widths would count a ZWJ emoji as its parts and shift
+			// the tab stops, misaligning the semantic map against the render.
+			cluster, w := xansi.FirstGraphemeCluster(rest, xansi.GraphemeWidth)
+			if cluster == "" {
+				// Degenerate input: copy the rune and stop making progress.
+				b.WriteRune(r)
+				return b.String()
+			}
+			b.WriteString(cluster)
+			rest = rest[len(cluster):]
+			col += w
 		}
 	}
 	return b.String()
@@ -454,14 +468,6 @@ func buildVisualRows(text []rune, cellWidth int) []charSpan {
 		rows = append(rows, charSpan{runes, runes})
 	}
 	return rows
-}
-
-func runeWidth(text []rune) int {
-	w := 0
-	for _, r := range text {
-		w += runewidth.RuneWidth(r)
-	}
-	return w
 }
 
 // clipboardWrite writes text to the system clipboard and reports whether the
