@@ -2,7 +2,9 @@
 # grim-ocr-display.sh — Screenshot → OCR → Display (no translation)
 #
 # Stage 1: slurp + grim (no foot window)
-# Stage 2: If trans-tui server is running, pipe directly via IPC.
+# Stage 2: OCR runs here, before anything is opened: a failed or empty
+#          recognition must not flash an empty trans-tui window.
+# Stage 3: If trans-tui server is running, send the text directly via IPC.
 #          Otherwise open a dedicated footclient window.
 #
 # Usage: called from Niri keybinding
@@ -20,9 +22,17 @@ trap 'rm -f "$IMG"' EXIT
 GEOM="$(slurp)" || exit 0  # slurp cancelled → exit silently
 grim -g "$GEOM" - > "$IMG"
 
-# Stage 2: OCR → display, reusing existing TUI if possible
+# Stage 2: OCR before opening anything. trans-ocr reads the file directly
+# (no pipe to -). On error it has already printed the reason to stderr; an
+# empty result (blank region, nothing recognized) means nothing to display.
+TEXT="$(trans-ocr "$IMG")" || exit 1
+[ -n "$TEXT" ] || exit 0
+
+# Stage 3: display, reusing the existing TUI if possible. The text rides in an
+# environment variable so the inner sh -c never re-parses it as shell input.
+export TEXT
 if trans-tui --check-running >/dev/null 2>&1; then
-    cat "$IMG" | trans-ocr - | trans-tui --display
+    printf '%s\n' "$TEXT" | trans-tui --display
 else
-    footclient -E --override key-bindings.clipboard-copy=none --title=Translate sh -c "cat \"$IMG\" | trans-ocr - | trans-tui --display"
+    footclient -E --override key-bindings.clipboard-copy=none --title=Translate sh -c 'printf "%s\n" "$TEXT" | trans-tui --display'
 fi
