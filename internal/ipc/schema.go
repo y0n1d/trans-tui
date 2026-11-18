@@ -9,6 +9,13 @@ import (
 
 const ProtocolVersion = 1
 
+// maxMessageSize bounds the payload of a single IPC message. The length prefix
+// is untrusted input: without this cap a peer could announce a multi-gigabyte
+// message and make the receiver allocate that much before a byte of it
+// arrives. One megabyte is far above any real request (a very long document to
+// translate is tens of kilobytes) while staying small enough to be harmless.
+const maxMessageSize = 1 << 20 // 1 MiB
+
 // Request types.
 const (
 	TypeTranslate      = "translate"
@@ -69,6 +76,10 @@ func WriteMessage(w io.Writer, msg any) error {
 		return fmt.Errorf("marshal message: %w", err)
 	}
 
+	if len(data) > maxMessageSize {
+		return fmt.Errorf("message of %d bytes exceeds limit of %d", len(data), maxMessageSize)
+	}
+
 	var buf [4]byte
 	binary.BigEndian.PutUint32(buf[:], uint32(len(data)))
 
@@ -92,6 +103,9 @@ func ReadMessage(r io.Reader, msg any) error {
 	length := binary.BigEndian.Uint32(buf[:])
 	if length == 0 {
 		return fmt.Errorf("empty message")
+	}
+	if length > maxMessageSize {
+		return fmt.Errorf("message of %d bytes exceeds limit of %d", length, maxMessageSize)
 	}
 
 	data := make([]byte, length)

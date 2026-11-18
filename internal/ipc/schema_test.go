@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -152,6 +153,38 @@ func TestReadMessageEmptyPayload(t *testing.T) {
 	err := ReadMessage(&buf, &msg)
 	if err == nil {
 		t.Fatal("expected error for empty payload")
+	}
+}
+
+// An announced length above the cap is rejected before any payload allocation:
+// the length prefix is untrusted input, and without the check the receiver
+// would allocate up to 4 GiB for a message that may never arrive.
+func TestReadMessageRejectsOversizedLength(t *testing.T) {
+	var buf bytes.Buffer
+	var lenBuf [4]byte
+	binary.BigEndian.PutUint32(lenBuf[:], maxMessageSize+1)
+	buf.Write(lenBuf[:])
+
+	var msg Request
+	err := ReadMessage(&buf, &msg)
+	if err == nil {
+		t.Fatal("expected error for oversized message length")
+	}
+	if !strings.Contains(err.Error(), "exceeds") {
+		t.Errorf("error = %q, want it to mention the size limit", err)
+	}
+}
+
+// The writer and the reader agree on the same bound, so a message the writer
+// refuses can never be one the reader would have accepted.
+func TestWriteMessageRejectsOversizedMessage(t *testing.T) {
+	req := Request{Version: 1, Type: "translate", Text: strings.Repeat("a", maxMessageSize)}
+	var buf bytes.Buffer
+	if err := WriteMessage(&buf, req); err == nil {
+		t.Fatal("expected error writing a message above the limit")
+	}
+	if buf.Len() != 0 {
+		t.Errorf("wrote %d bytes before rejecting the message, want 0", buf.Len())
 	}
 }
 
