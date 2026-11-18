@@ -4,7 +4,9 @@
 # --- OpenAI-compatible (default) ---
 [provider]
 type = "openai-compatible"
-api_key_env = "OPENAI_API_KEY"
+# api_key_env follows type when omitted; see the list below. Uncomment it
+# only to point the active provider at a differently named variable.
+# api_key_env = "OPENAI_API_KEY"
 timeout = 30
 
 # Proxy for API requests:

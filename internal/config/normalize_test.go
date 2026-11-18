@@ -59,6 +59,57 @@ func TestExplicitAPIKeyEnvWins(t *testing.T) {
 	}
 }
 
+// TOML matches struct fields case-insensitively, so API_KEY_ENV really does
+// set provider.api_key_env. The reset step used to ask MetaData.IsDefined,
+// which is a case-sensitive lookup and therefore said "not defined" — the
+// value was then discarded for google/deepl (but kept for openai-compatible,
+// which returns early), an inconsistency that silently substituted the
+// built-in variable name.
+func TestExplicitAPIKeyEnvWinsInAnyCase(t *testing.T) {
+	for _, spelling := range []string{"api_key_env", "API_KEY_ENV", "Api_Key_Env"} {
+		t.Run(spelling, func(t *testing.T) {
+			cfg, err := Load(writeTempConfig(t,
+				"[provider]\ntype = \"google\"\n"+spelling+" = \"MY_GOOGLE_KEY\"\n"))
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if cfg.Provider.APIKeyEnv != "MY_GOOGLE_KEY" {
+				t.Errorf("%s => api_key_env = %q, want MY_GOOGLE_KEY", spelling, cfg.Provider.APIKeyEnv)
+			}
+		})
+	}
+}
+
+// The auto-created template must not pin an OpenAI-specific variable name at
+// the top level. Users are told to switch provider.type in that file; a
+// concrete api_key_env there is inherited verbatim after the switch, so the
+// OpenAI key would be sent to Google or DeepL. Leaving the key commented lets
+// Normalize pick the right variable per type.
+func TestDefaultTemplateDoesNotPinOpenAIKeyEnv(t *testing.T) {
+	// Reproduce the documented edit: create the template, change only type.
+	for _, typ := range []string{"google", "deepl"} {
+		t.Run(typ, func(t *testing.T) {
+			edited := strings.Replace(defaultConfigTemplate,
+				`type = "openai-compatible"`, `type = "`+typ+`"`, 1)
+			cfg, err := Load(writeTempConfig(t, edited))
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if cfg.Provider.APIKeyEnv == DefaultOpenAIAPIKeyEnv {
+				t.Errorf("template edited to type %q still reads %s; the OpenAI key would leak to %s",
+					typ, DefaultOpenAIAPIKeyEnv, typ)
+			}
+			want := DefaultGoogleAPIKeyEnv
+			if typ == "deepl" {
+				want = DefaultDeepLAPIKeyEnv
+			}
+			if cfg.Provider.APIKeyEnv != want {
+				t.Errorf("api_key_env = %q, want %q", cfg.Provider.APIKeyEnv, want)
+			}
+		})
+	}
+}
+
 // LibreTranslate has no built-in variable name (self-hosted instances often
 // need no key), but the top-level provider.api_key_env must reach it — it
 // used to be ignored entirely, because only the sub-section was read.
@@ -70,6 +121,28 @@ func TestLoadLibreTranslateInheritsTopLevelAPIKeyEnv(t *testing.T) {
 	if cfg.Provider.LibreTranslate.APIKeyEnv != "LIBRE_KEY" {
 		t.Errorf("libretranslate.api_key_env = %q, want %q",
 			cfg.Provider.LibreTranslate.APIKeyEnv, "LIBRE_KEY")
+	}
+}
+
+// An explicit empty api_key_env in the sub-section means "this instance needs
+// no key" and must not be replaced by the inherited top-level name. The
+// inheritance rule cannot tell empty-from-omitted on its own, so Load handles
+// it; without that, the key meant for another provider would be sent to a
+// keyless self-hosted instance.
+func TestLoadLibreTranslateExplicitEmptyKeyIsNotInherited(t *testing.T) {
+	cfg, err := Load(writeTempConfig(t, `[provider]
+type = "libretranslate"
+api_key_env = "SOME_OTHER_KEY"
+
+[provider.libretranslate]
+api_key_env = ""
+`))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Provider.LibreTranslate.APIKeyEnv != "" {
+		t.Errorf("libretranslate.api_key_env = %q, want empty (explicit \"\" means send no key)",
+			cfg.Provider.LibreTranslate.APIKeyEnv)
 	}
 }
 

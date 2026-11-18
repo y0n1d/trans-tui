@@ -370,8 +370,11 @@ const defaultConfigTemplate = `# trans-tui default configuration
 # Provider type: "openai-compatible", "google", "deepl", or "libretranslate"
 type = "openai-compatible"
 
-# Name of the environment variable containing the API key
-api_key_env = "OPENAI_API_KEY"
+# Name of the environment variable containing the API key.
+# Left commented so the value follows provider.type: a concrete
+# OPENAI_API_KEY here would be inherited verbatim after switching type, and
+# the OpenAI key would be sent to Google or DeepL.
+# api_key_env = "OPENAI_API_KEY"
 
 # Request timeout in seconds
 timeout = 30
@@ -600,6 +603,7 @@ func Load(path string) (Config, error) {
 		return Config{}, err
 	}
 	resetProviderDefaultsForReplacedType(&cfg, md)
+	clearInheritedLibreTranslateKeyOnExplicitEmpty(&cfg, md)
 	cfg.Normalize()
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
@@ -625,9 +629,58 @@ func resetProviderDefaultsForReplacedType(cfg *Config, md toml.MetaData) {
 		// The default already belongs to this type; nothing was replaced.
 		return
 	}
-	if !md.IsDefined("provider", "api_key_env") {
+	if !definesKey(md, "provider", "api_key_env") {
 		cfg.Provider.APIKeyEnv = ""
 	}
+}
+
+// clearInheritedLibreTranslateKeyOnExplicitEmpty honours an explicit empty
+// api_key_env in [provider.libretranslate].
+//
+// Normalize inherits the top-level api_key_env into the LibreTranslate
+// sub-section when the sub-section leaves it empty, because a self-hosted
+// instance usually has no key of its own. That rule cannot distinguish
+// "omitted" from "explicitly set to the empty string", and the latter is how
+// a user says "this instance needs no key". Without this step the inherited
+// top-level name would win and a key meant for another provider would be sent
+// to a keyless instance.
+//
+// Only Load can see the difference (through the decoded metadata), so it
+// neutralizes the top-level value before Normalize runs; Normalize itself
+// stays the single place that fills defaults.
+func clearInheritedLibreTranslateKeyOnExplicitEmpty(cfg *Config, md toml.MetaData) {
+	if cfg.Provider.Type != "libretranslate" {
+		return
+	}
+	if !definesKey(md, "provider", "libretranslate", "api_key_env") {
+		return
+	}
+	if cfg.Provider.LibreTranslate.APIKeyEnv == "" {
+		cfg.Provider.APIKeyEnv = ""
+	}
+}
+
+// definesKey reports whether the file declared the given key path, matching
+// each segment case-insensitively the way the decoder matches struct fields.
+// toml.MetaData.IsDefined is a case-sensitive map lookup, so a file that
+// spells a key API_KEY_ENV sets the field while IsDefined reports false.
+func definesKey(md toml.MetaData, path ...string) bool {
+	for _, key := range md.Keys() {
+		if len(key) != len(path) {
+			continue
+		}
+		match := true
+		for i := range path {
+			if !strings.EqualFold(key[i], path[i]) {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
 }
 
 // rejectUnknownKeys turns silently ignored TOML into a load error. Without
@@ -723,7 +776,10 @@ func (c *Config) normalizeProvider() {
 	case "libretranslate":
 		// LibreTranslate's key is optional (self-hosted instances often run
 		// without one), and its own section wins over the top-level field so
-		// a config can keep the provider-wide setting for other types.
+		// a config can keep the provider-wide setting for other types. Load
+		// additionally clears the top-level value when the sub-section set an
+		// explicit empty string ("send no key"), which this function cannot
+		// distinguish from an omitted key.
 		if p.LibreTranslate.APIKeyEnv == "" && p.APIKeyEnv != "" {
 			p.LibreTranslate.APIKeyEnv = p.APIKeyEnv
 		}
