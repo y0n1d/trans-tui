@@ -200,6 +200,33 @@ func TestParseArgsConfigFlagWithoutValue(t *testing.T) {
 	if got := opts.text(); got != "" {
 		t.Errorf("text = %q, want empty (-c itself is not positional text)", got)
 	}
+	// The CLI must not silently fall back to the default config when the user
+	// asked for a different one and forgot its path.
+	if opts.parseErr == nil {
+		t.Error("parseErr = nil, want an error for -c without a value")
+	}
+}
+
+func TestParseArgsConfigLongFlagWithoutValue(t *testing.T) {
+	opts := parseArgs([]string{"--config"})
+	if opts.parseErr == nil {
+		t.Error("parseErr = nil, want an error for --config without a value")
+	}
+}
+
+// A -c that does have a value is not an error, and later arguments still
+// parse normally.
+func TestParseArgsConfigFlagWithValueHasNoError(t *testing.T) {
+	opts := parseArgs([]string{"-c", "/cfg", "hello"})
+	if opts.parseErr != nil {
+		t.Errorf("parseErr = %v, want nil", opts.parseErr)
+	}
+	if opts.cfgPath != "/cfg" {
+		t.Errorf("cfgPath = %q, want %q", opts.cfgPath, "/cfg")
+	}
+	if got := opts.text(); got != "hello" {
+		t.Errorf("text = %q, want %q", got, "hello")
+	}
 }
 
 // Unknown arguments are positional text: the CLI has no flag validation, and
