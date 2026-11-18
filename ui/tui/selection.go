@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -228,7 +229,7 @@ func cellColToCharIndex(text []rune, startChar, endChar, targetCell int) int {
 		if cell >= targetCell {
 			return i
 		}
-		n, w := firstGraphemeWidth(text[i:endChar])
+		n, w := firstGraphemeWidthRunes(text[i:endChar])
 		if n < 1 {
 			break
 		}
@@ -238,19 +239,41 @@ func cellColToCharIndex(text []rune, startChar, endChar, targetCell int) int {
 	return endChar
 }
 
-// firstGraphemeWidth returns the number of runes and the display width of the
+// firstGraphemeWidth returns the number of bytes and the display width of the
 // first grapheme cluster in text. It uses the same width model as lipgloss
 // (charmbracelet/x/ansi grapheme widths) so the semantic map and the renderer
 // never disagree about how wide a cell sequence is.
-func firstGraphemeWidth(text []rune) (runeCount, width int) {
-	if len(text) == 0 {
+//
+// It reports BYTES, not runes, and takes a string rather than a []rune slice:
+// the caller advances through the text by the returned count, and converting a
+// []rune to a string per call would copy the entire remaining suffix each time
+// (quadratic in the length of a long line, which is what a one-line OCR
+// result is).
+func firstGraphemeWidth(text string) (byteCount, width int) {
+	if text == "" {
 		return 0, 0
 	}
-	cluster, w := xansi.FirstGraphemeCluster(string(text), xansi.GraphemeWidth)
+	cluster, w := xansi.FirstGraphemeCluster(text, xansi.GraphemeWidth)
 	if cluster == "" {
 		return 0, 0
 	}
-	return len([]rune(cluster)), w
+	return len(cluster), w
+}
+
+// firstGraphemeWidthRunes is the []rune form for callers that index runes.
+// It is only used on short slices (a single wrapped row, one input line), so
+// the string conversion here is not a hot path; buildVisualRows, which walks
+// whole documents, uses the byte form above.
+func firstGraphemeWidthRunes(text []rune) (runeCount, width int) {
+	if len(text) == 0 {
+		return 0, 0
+	}
+	s := string(text)
+	cluster, w := xansi.FirstGraphemeCluster(s, xansi.GraphemeWidth)
+	if cluster == "" {
+		return 0, 0
+	}
+	return utf8.RuneCountInString(cluster), w
 }
 
 // displayWidth returns the terminal cell width of text using the same
@@ -360,18 +383,43 @@ func sanitizeDisplay(text string) string {
 }
 
 func buildVisualRows(text []rune, cellWidth int) []charSpan {
+	if len(text) == 0 {
+		return nil
+	}
+	// Convert once. Slicing text[pos:] per cluster and calling string() on it
+	// copies the whole remaining suffix, making a long single line quadratic —
+	// and a one-line OCR result thousands of cells long is the normal case.
+	s := string(text)
+	// UTF-8 byte offset -> rune index, only when the text is not pure ASCII.
+	// For ASCII (the common case) byteOffset == runeIndex and the map stays nil.
+	var byteToRune []int
+	if len(s) != len(text) {
+		byteToRune = make([]int, len(s)+1)
+		ri := 0
+		for bi := range s {
+			byteToRune[bi] = ri
+			ri++
+		}
+		byteToRune[len(s)] = len(text)
+	}
+	runeAt := func(byteOff int) int {
+		if byteToRune == nil {
+			return byteOff
+		}
+		return byteToRune[byteOff]
+	}
+
+	runes := len(text)
 	var rows []charSpan
-	pos := 0
+	pos := 0 // byte offset
 	cell := 0
-	lineStart := 0
+	lineStart := 0 // rune index
 
-	for pos < len(text) {
-		r := text[pos]
-
-		if r == '\n' {
-			rows = append(rows, charSpan{lineStart, pos})
+	for pos < len(s) {
+		if s[pos] == '\n' {
+			rows = append(rows, charSpan{lineStart, runeAt(pos)})
 			pos++
-			lineStart = pos
+			lineStart = runeAt(pos)
 			cell = 0
 			continue
 		}
@@ -379,27 +427,31 @@ func buildVisualRows(text []rune, cellWidth int) []charSpan {
 		// Advance by whole grapheme clusters, not runes. Splitting inside a
 		// cluster (for example a regional-indicator flag) changes its measured
 		// width and would let lipgloss wrap a row the semantic map thought fit.
-		n, w := firstGraphemeWidth(text[pos:])
+		n, w := firstGraphemeWidth(s[pos:])
 		if n < 1 {
 			n = 1
 		}
+		end := pos + n
+		if end > len(s) {
+			end = len(s)
+		}
 
-		if cell+w > cellWidth && lineStart < pos {
-			rows = append(rows, charSpan{lineStart, pos})
-			lineStart = pos
+		if cell+w > cellWidth && lineStart < runeAt(pos) {
+			rows = append(rows, charSpan{lineStart, runeAt(pos)})
+			lineStart = runeAt(pos)
 			cell = 0
 		}
 
 		cell += w
-		pos += n
+		pos = end
 	}
 
-	if lineStart < len(text) {
-		rows = append(rows, charSpan{lineStart, len(text)})
-	} else if len(text) > 0 && text[len(text)-1] == '\n' {
+	if lineStart < runes {
+		rows = append(rows, charSpan{lineStart, runes})
+	} else if runes > 0 && text[runes-1] == '\n' {
 		// A trailing newline denotes a final empty line; emit it so the
 		// semantic map, the renderer and extraction agree on the row count.
-		rows = append(rows, charSpan{len(text), len(text)})
+		rows = append(rows, charSpan{runes, runes})
 	}
 	return rows
 }

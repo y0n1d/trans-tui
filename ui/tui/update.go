@@ -412,7 +412,7 @@ func graphemeEndContaining(line []rune, column int) int {
 		return column
 	}
 	for start := 0; start < len(line); {
-		runeCount, _ := firstGraphemeWidth(line[start:])
+		runeCount, _ := firstGraphemeWidthRunes(line[start:])
 		if runeCount < 1 {
 			runeCount = 1
 		}
