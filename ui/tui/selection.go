@@ -28,6 +28,13 @@ type semanticLine struct {
 	text        []rune
 	recordIndex int
 	selectable  bool
+	// rowStart/rowEnd bound this logical line's visual rows inside the
+	// model's semRows slice: rows[rowStart:rowEnd] all have LineID equal to
+	// this line's index. Recording the range makes lookup by position exact
+	// (two lines with identical text are still distinguishable) and turns
+	// per-line rendering into a slice walk instead of a scan of every row.
+	rowStart int
+	rowEnd   int
 }
 
 type semanticRow struct {
@@ -311,11 +318,11 @@ func (m *Model) buildSemanticMap(records []core.TranslationRecord, viewportWidth
 	addLine := func(recordIndex int, text string, selectable bool, leftPad, rightPad int) {
 		runes := []rune(sanitizeDisplay(text))
 		lineID := len(lines)
-		lines = append(lines, semanticLine{text: runes, recordIndex: recordIndex, selectable: selectable})
 		lineWrap := wrapWidth - leftPad - rightPad
 		if lineWrap < 1 {
 			lineWrap = 1
 		}
+		rowStart := len(rows)
 		for _, vr := range buildVisualRows(runes, lineWrap) {
 			cellWidth := displayWidth(runes[vr.StartChar:vr.EndChar])
 			rows = append(rows, semanticRow{
@@ -327,10 +334,19 @@ func (m *Model) buildSemanticMap(records []core.TranslationRecord, viewportWidth
 				Selectable: selectable,
 			})
 		}
+		lines = append(lines, semanticLine{
+			text:        runes,
+			recordIndex: recordIndex,
+			selectable:  selectable,
+			rowStart:    rowStart,
+			rowEnd:      len(rows),
+		})
 	}
 
+	lineStart := make([]int, len(records))
 	for i, rec := range records {
 		addPlaceholder() // record top border
+		lineStart[i] = len(lines)
 		addLine(i, rec.Source, true, 0, 0)
 		if rec.Error != "" {
 			addLine(i, fmt.Sprintf("Error: %s", rec.Error), true, 0, 0)
@@ -344,6 +360,7 @@ func (m *Model) buildSemanticMap(records []core.TranslationRecord, viewportWidth
 
 	m.semLines = lines
 	m.semRows = rows
+	m.semRecordLineStart = lineStart
 }
 
 // sanitizeDisplay normalizes text before it is measured, wrapped and rendered.
@@ -565,17 +582,21 @@ func (m Model) renderRecordHighlighted(record core.TranslationRecord, viewportWi
 	// the outer edge of the card.
 	topBorder := m.renderTopBorderLine(record, viewportWidth)
 
+	// Body lines are addressed by position within the record, not by their
+	// text: buildSemanticMap appends source first and then (at most) one of
+	// error/translation, so the ordinal is authoritative. Matching on text
+	// would confuse a record whose translation equals its source.
 	var parts []string
 
 	srcContent := sanitizeDisplay(record.Source)
-	parts = append(parts, m.renderRecordLine(recordIndex, srcContent, th.Source))
+	parts = append(parts, m.renderRecordLineAt(recordIndex, 0, srcContent, th.Source))
 
 	if record.Error != "" {
 		errContent := sanitizeDisplay(fmt.Sprintf("Error: %s", record.Error))
-		parts = append(parts, m.renderRecordLine(recordIndex, errContent, th.Error))
+		parts = append(parts, m.renderRecordLineAt(recordIndex, 1, errContent, th.Error))
 	} else if record.Translation != "" {
 		transContent := sanitizeDisplay(record.Translation)
-		parts = append(parts, m.renderRecordLine(recordIndex, transContent, th.Translation))
+		parts = append(parts, m.renderRecordLineAt(recordIndex, 1, transContent, th.Translation))
 	}
 
 	content := lipgloss.JoinVertical(lipgloss.Left, parts...)
@@ -701,19 +722,24 @@ func modelDisplayName(provider, model string) string {
 	return model
 }
 
-// renderRecordLine renders one logical line, split into the visual rows recorded
-// in the semantic map, applying the current selection highlight to each row.
-func (m Model) renderRecordLine(recordIndex int, content string, baseStyle lipgloss.Style) string {
-	lineID := m.findSemanticLineID(recordIndex, content)
-	if lineID < 0 {
+// renderRecordLineAt renders the bodyLine-th logical line of a record, split
+// into the visual rows recorded in the semantic map, applying the current
+// selection highlight to each row.
+//
+// The line and its row range are looked up by position: the semantic map lays
+// records out in a fixed order (source, then error or translation), so the
+// ordinal identifies the line unambiguously. Rendering therefore touches only
+// this line's own rows — rows[line.rowStart:line.rowEnd] — instead of scanning
+// every visual row of every record on each mouse-move frame.
+func (m Model) renderRecordLineAt(recordIndex, bodyLine int, content string, baseStyle lipgloss.Style) string {
+	lineID, ok := m.semanticLineIDAt(recordIndex, bodyLine)
+	if !ok {
 		return baseStyle.Render(content)
 	}
 	line := m.semLines[lineID]
 	var parts []string
-	for vi, row := range m.semRows {
-		if row.LineID != lineID {
-			continue
-		}
+	for vi := line.rowStart; vi < line.rowEnd; vi++ {
+		row := m.semRows[vi]
 		rowRunes := line.text[row.StartChar:row.EndChar]
 		if !row.Selectable || !m.isRowInSelection(vi) {
 			parts = append(parts, baseStyle.Render(string(rowRunes)))
@@ -740,12 +766,23 @@ func (m Model) renderRecordLine(recordIndex int, content string, baseStyle lipgl
 	return strings.Join(parts, "\n")
 }
 
-func (m Model) findSemanticLineID(recordIndex int, content string) int {
-	contentRunes := []rune(content)
-	for i, line := range m.semLines {
-		if line.recordIndex == recordIndex && string(line.text) == string(contentRunes) {
-			return i
-		}
+// semanticLineIDAt returns the semantic line for the bodyLine-th rendered line
+// of a record. buildSemanticMap stores each record's body lines consecutively
+// (semRecordLineStart holds the first one) and records their count, so the
+// lookup is an index computation — no text comparison and no scan.
+func (m Model) semanticLineIDAt(recordIndex, bodyLine int) (int, bool) {
+	if recordIndex < 0 || recordIndex >= len(m.semRecordLineStart) || bodyLine < 0 {
+		return 0, false
 	}
-	return -1
+	first := m.semRecordLineStart[recordIndex]
+	// Body lines run until the next record's start (or the end of the map);
+	// the source line always exists, so the count is at least one.
+	next := len(m.semLines)
+	if recordIndex+1 < len(m.semRecordLineStart) {
+		next = m.semRecordLineStart[recordIndex+1]
+	}
+	if first+bodyLine >= next || first+bodyLine >= len(m.semLines) {
+		return 0, false
+	}
+	return first + bodyLine, true
 }

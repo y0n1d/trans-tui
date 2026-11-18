@@ -29,14 +29,18 @@ type Model struct {
 	sel            selection
 	semLines       []semanticLine
 	semRows        []semanticRow
-	clipboard      clipboardWrite
-	inputMode      bool
-	textArea       textarea.Model
-	inputSelecting bool
-	inputInitial   bool
-	displayMode    bool
-	keyMap         KeyMap
-	theme          Theme
+	// semRecordLineStart maps a record index to the index of its first
+	// semantic line, so rendering can address a body line by position in
+	// constant time instead of scanning semLines per record per frame.
+	semRecordLineStart []int
+	clipboard          clipboardWrite
+	inputMode          bool
+	textArea           textarea.Model
+	inputSelecting     bool
+	inputInitial       bool
+	displayMode        bool
+	keyMap             KeyMap
+	theme              Theme
 }
 
 // New builds the TUI model. theme comes from tui.NewTheme(config.Appearance)
