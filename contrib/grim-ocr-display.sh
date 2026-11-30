@@ -13,14 +13,14 @@
 
 set -e
 
-TMPDIR="${XDG_RUNTIME_DIR:-/tmp}/trans-tui"
-mkdir -p "$TMPDIR"
-IMG="$(mktemp "$TMPDIR/screenshot-XXXXXX.png")"
+WORK_DIR="${XDG_RUNTIME_DIR:-/tmp}/trans-tui"
+mkdir -p "$WORK_DIR"
+IMG="$(mktemp "$WORK_DIR/screenshot-XXXXXX.png")"
 # TEXTFILE carries the OCR result into whatever runs next. It must be a file,
 # not an exported variable: a dense screenshot page produces OCR text well
 # beyond the ~128 KiB a single argument+environment may hold (E2BIG, exit
 # 126), while a file has no size limit. Same lifetime as the screenshot.
-TEXTFILE="$(mktemp "$TMPDIR/ocr-text-XXXXXX")"
+TEXTFILE="$(mktemp "$WORK_DIR/ocr-text-XXXXXX")"
 trap 'rm -f "$IMG" "$TEXTFILE"' EXIT
 
 # Stage 1: capture region to file (no foot window)
