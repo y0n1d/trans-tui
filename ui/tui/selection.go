@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"image/color"
 	"os"
 	"strings"
 	"unicode/utf8"
@@ -682,7 +683,10 @@ func (m Model) renderRecordHighlighted(record core.TranslationRecord, viewportWi
 		parts = append(parts, m.renderRecordLineAt(recordIndex, 1, transContent, transStyle))
 	}
 
-	content := lipgloss.JoinVertical(lipgloss.Left, parts...)
+	// Join with "\n" instead of lipgloss.JoinVertical so shorter lines are not
+	// padded with unstyled spaces before th.Record renders; th.Record.Width
+	// then pads every row uniformly with Record's own background.
+	content := strings.Join(parts, "\n")
 	bordered := style.Render(content)
 
 	// Replace the standard top and bottom borders with custom ones that
@@ -795,15 +799,26 @@ func (m Model) renderBottomBorderLine(record core.TranslationRecord, outerWidth 
 	return borderTextStyle.Render(borderText)
 }
 
+// styleBackground returns s's explicit background color, or nil when unset
+// (nil or lipgloss.NoColor).
+func styleBackground(s lipgloss.Style) color.Color {
+	bg := s.GetBackground()
+	if bg == nil {
+		return nil
+	}
+	if _, unset := bg.(lipgloss.NoColor); unset {
+		return nil
+	}
+	return bg
+}
+
 // recordBorderTextStyle constructs the style for custom top/bottom borders,
 // preserving the record's background when explicitly configured while avoiding
 // emitting any background color in transparent mode.
 func recordBorderTextStyle(recStyle lipgloss.Style) lipgloss.Style {
 	style := lipgloss.NewStyle().Foreground(recStyle.GetBorderTopForeground())
-	if bg := recStyle.GetBackground(); bg != nil {
-		if _, unset := bg.(lipgloss.NoColor); !unset {
-			style = style.Background(bg)
-		}
+	if bg := styleBackground(recStyle); bg != nil {
+		style = style.Background(bg)
 	}
 	return style
 }

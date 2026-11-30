@@ -159,6 +159,18 @@ func newInputTextArea(theme Theme) textarea.Model {
 	st := ta.Styles()
 	st.Focused.Prompt = theme.InputPrompt
 	st.Blurred.Prompt = theme.InputPrompt
+	if bg := styleBackground(theme.InputPanel); bg != nil {
+		applyBg := func(s *textarea.StyleState) {
+			s.Base = s.Base.Background(bg)
+			s.Text = s.Text.Background(bg)
+			s.Placeholder = s.Placeholder.Background(bg)
+			s.EndOfBuffer = s.EndOfBuffer.Background(bg)
+			s.CursorLine = s.CursorLine.Background(bg)
+			s.Prompt = s.Prompt.Background(bg)
+		}
+		applyBg(&st.Focused)
+		applyBg(&st.Blurred)
+	}
 	ta.SetStyles(st)
 
 	ta.SetWidth(60) // Safe fallback until the first WindowSizeMsg.
