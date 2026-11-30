@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -94,7 +95,7 @@ func (p *GoogleProvider) Translate(ctx context.Context, req TranslationRequest) 
 	apiURL := p.baseURL + "?" + params.Encode()
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, bytes.NewReader(bodyBytes))
 	if err != nil {
-		return TranslationResult{}, fmt.Errorf("failed to create request: %w", err)
+		return TranslationResult{}, fmt.Errorf("failed to create request: %w", sanitizeURLError(err))
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 
@@ -103,7 +104,7 @@ func (p *GoogleProvider) Translate(ctx context.Context, req TranslationRequest) 
 		if ctx.Err() != nil {
 			return TranslationResult{}, ctx.Err()
 		}
-		return TranslationResult{}, fmt.Errorf("request failed: %w", err)
+		return TranslationResult{}, fmt.Errorf("request failed: %w", sanitizeURLError(err))
 	}
 	defer resp.Body.Close()
 
@@ -138,4 +139,35 @@ func (p *GoogleProvider) Translate(ctx context.Context, req TranslationRequest) 
 		Translation: translated,
 		Provider:    "google",
 	}, nil
+}
+
+// sanitizeURLError strips the "key" query parameter from *url.Error URLs while
+// preserving Op and Err so errors.Unwrap/Is/As keep working without leaking secrets.
+func sanitizeURLError(err error) error {
+	var ue *url.Error
+	if !errors.As(err, &ue) {
+		return err
+	}
+	return &url.Error{
+		Op:  ue.Op,
+		URL: redactURLKey(ue.URL),
+		Err: ue.Err,
+	}
+}
+
+func redactURLKey(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		if idx := strings.IndexByte(rawURL, '?'); idx != -1 {
+			return rawURL[:idx]
+		}
+		return rawURL
+	}
+	q := u.Query()
+	if !q.Has("key") {
+		return rawURL
+	}
+	q.Del("key")
+	u.RawQuery = q.Encode()
+	return u.String()
 }
