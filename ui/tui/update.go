@@ -164,6 +164,7 @@ func (m Model) handleDisplayText(msg core.DisplayTextMsg) (Model, tea.Cmd) {
 	m.Records = append(m.Records, record)
 	m.Loading = false
 	m.Error = ""
+	m = m.syncInputLayout()
 
 	return m.refreshHistory(true), nil
 }
@@ -171,11 +172,12 @@ func (m Model) handleDisplayText(msg core.DisplayTextMsg) (Model, tea.Cmd) {
 // handleTranslationStarted raises the existing Loading indicator for a
 // translation initiated outside the model (the IPC handler pushing a TypeTranslate
 // request into a running TUI). It mirrors the submit path in
-// handleInputKeyPress: Loading is set first, then the viewport height is
+// handleInputKeyPress: Loading is set first, then input and viewport heights are
 // recalculated because fixedHeightWithoutInput counts the loading row. The
 // matching TranslationResultMsg / TranslationErrorMsg clears Loading again.
 func (m Model) handleTranslationStarted(msg core.TranslationStartedMsg) (Model, tea.Cmd) {
 	m.Loading = true
+	m = m.syncInputLayout()
 	m = m.recalcViewportHeight()
 	return m, nil
 }
@@ -201,6 +203,7 @@ func (m Model) handleTranslationResult(msg core.TranslationResultMsg) (Model, te
 	m.Loading = false
 	m.Error = ""
 	m.LastFailed = nil
+	m = m.syncInputLayout()
 
 	return m.refreshHistory(true), nil
 }
@@ -215,6 +218,7 @@ func (m Model) handleTranslationError(msg core.TranslationErrorMsg) (Model, tea.
 		SourceLang: msg.SourceLang,
 		TargetLang: msg.TargetLang,
 	}
+	m = m.syncInputLayout()
 
 	// No GotoBottom: an error does not append a record, so the current scroll
 	// position stays where the user left it.
@@ -237,6 +241,7 @@ func (m Model) handleDismissError() (Model, tea.Cmd) {
 		return m, nil
 	}
 	m.Error = ""
+	m = m.syncInputLayout()
 	m = m.recalcViewportHeight()
 	return m, nil
 }

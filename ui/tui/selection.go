@@ -322,8 +322,14 @@ func (m *Model) buildSemanticMap(records []core.TranslationRecord, viewportWidth
 		if lineWrap < 1 {
 			lineWrap = 1
 		}
+		vrows := buildVisualRows(runes, lineWrap)
+		if len(vrows) == 0 {
+			// Lip Gloss still renders one empty body line inside the card for
+			// an empty string, so keep one semantic row to preserve alignment.
+			vrows = []charSpan{{StartChar: 0, EndChar: 0}}
+		}
 		rowStart := len(rows)
-		for _, vr := range buildVisualRows(runes, lineWrap) {
+		for _, vr := range vrows {
 			cellWidth := displayWidth(runes[vr.StartChar:vr.EndChar])
 			rows = append(rows, semanticRow{
 				LineID:     lineID,
@@ -626,7 +632,12 @@ func (m Model) renderTopBorderLine(record core.TranslationRecord, outerWidth int
 	rightChar := borders.TopRight
 	horizChar := borders.Top
 
-	label := fmt.Sprintf("[%s] → [%s]", record.SourceLang, record.TargetLang)
+	var label string
+	if record.TargetLang == "" && record.SourceLang != "" {
+		label = fmt.Sprintf("[%s]", record.SourceLang)
+	} else {
+		label = fmt.Sprintf("[%s] → [%s]", record.SourceLang, record.TargetLang)
+	}
 	labelWidth := xansi.StringWidth(label)
 
 	// Available space between the corner characters.
@@ -639,8 +650,7 @@ func (m Model) renderTopBorderLine(record core.TranslationRecord, outerWidth int
 		dashCount = 0
 	}
 
-	fg := m.themeOr().Record.GetBorderTopForeground()
-	borderTextStyle := lipgloss.NewStyle().Foreground(fg)
+	borderTextStyle := recordBorderTextStyle(m.themeOr().Record)
 
 	if labelWidth+2 > avail {
 		// Label doesn't fit even with minimum one dash on each side.
@@ -686,8 +696,7 @@ func (m Model) renderBottomBorderLine(record core.TranslationRecord, outerWidth 
 		dashCount = 0
 	}
 
-	fg := m.themeOr().Record.GetBorderTopForeground()
-	borderTextStyle := lipgloss.NewStyle().Foreground(fg)
+	borderTextStyle := recordBorderTextStyle(m.themeOr().Record)
 
 	if label == "" || labelWidth+2 > avail {
 		// No label or label doesn't fit: plain border.
@@ -707,6 +716,19 @@ func (m Model) renderBottomBorderLine(record core.TranslationRecord, outerWidth 
 		string(rightChar)
 
 	return borderTextStyle.Render(borderText)
+}
+
+// recordBorderTextStyle constructs the style for custom top/bottom borders,
+// preserving the record's background when explicitly configured while avoiding
+// emitting any background color in transparent mode.
+func recordBorderTextStyle(recStyle lipgloss.Style) lipgloss.Style {
+	style := lipgloss.NewStyle().Foreground(recStyle.GetBorderTopForeground())
+	if bg := recStyle.GetBackground(); bg != nil {
+		if _, unset := bg.(lipgloss.NoColor); !unset {
+			style = style.Background(bg)
+		}
+	}
+	return style
 }
 
 // modelDisplayName extracts the display name from a model path by taking the

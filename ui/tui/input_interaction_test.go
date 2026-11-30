@@ -6,6 +6,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/y0n1d/trans-tui/internal/core"
 )
 
 func newSizedInputModel(t *testing.T, width, height int) Model {
@@ -353,4 +354,49 @@ func TestInputHeightCapStillRendersPanelAtTextareaHeight(t *testing.T) {
 	if got, want := lipgloss.Height(m.renderInputPanel()), m.textArea.Height()+InputPanelStyle.GetVerticalFrameSize(); got != want {
 		t.Fatalf("rendered input panel height = %d, want %d", got, want)
 	}
+}
+
+func TestInputLayoutSyncsOnAsyncStateChanges(t *testing.T) {
+	m := newSizedInputModel(t, 40, 12)
+	m.textArea.SetValue(strings.Repeat("line\n", 20))
+	m = m.syncInputLayout()
+	m = m.recalcViewportHeight()
+
+	initialMax := m.maxInputTextAreaHeight()
+	if m.textArea.Height() != initialMax {
+		t.Fatalf("initial textarea height = %d, want %d", m.textArea.Height(), initialMax)
+	}
+
+	assertFits := func(stage string) {
+		t.Helper()
+		if got, want := m.textArea.Height(), m.maxInputTextAreaHeight(); got != want {
+			t.Fatalf("%s: textarea height = %d, want %d", stage, got, want)
+		}
+		if got := lipgloss.Height(m.renderView()); got != m.terminalHeight {
+			t.Fatalf("%s: view height = %d, want %d", stage, got, m.terminalHeight)
+		}
+	}
+
+	// 1. TranslationStartedMsg adds loading row while input mode is open.
+	m = updateInputModel(t, m, core.TranslationStartedMsg{RequestID: "req-1"})
+	assertFits("after TranslationStartedMsg")
+
+	// 2. TranslationErrorMsg replaces loading row with multi-row error panel.
+	m = updateInputModel(t, m, core.TranslationErrorMsg{RequestID: "req-1", Source: "x", Error: "provider failed"})
+	assertFits("after TranslationErrorMsg")
+
+	// 3. Dismissing error restores available height for textarea.
+	next, _ := m.handleDismissError()
+	m = next
+	assertFits("after handleDismissError")
+
+	// 4. TranslationResultMsg while input mode + error active clears error and resizes textarea.
+	m = updateInputModel(t, m, core.TranslationErrorMsg{RequestID: "req-2", Source: "x", Error: "provider failed"})
+	m = updateInputModel(t, m, core.TranslationResultMsg{RequestID: "req-2", Source: "x", Translation: "y", SourceLang: "en", TargetLang: "zh"})
+	assertFits("after TranslationResultMsg")
+
+	// 5. DisplayTextMsg while input mode + error active clears error and resizes textarea.
+	m = updateInputModel(t, m, core.TranslationErrorMsg{RequestID: "req-3", Source: "x", Error: "provider failed"})
+	m = updateInputModel(t, m, core.DisplayTextMsg{RequestID: "req-3", Text: "ocr"})
+	assertFits("after DisplayTextMsg")
 }
