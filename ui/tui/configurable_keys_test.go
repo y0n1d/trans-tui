@@ -447,6 +447,48 @@ func TestConfigurableCopySelectionKey(t *testing.T) {
 // Partial config → other actions keep their defaults
 // ---------------------------------------------------------------------------
 
+// TestConfigurableCopyRecordKey rebinds copy_record and checks that the custom
+// key copies the active record while legacy 'c' becomes inert (and still types
+// in input mode).
+func TestConfigurableCopyRecordKey(t *testing.T) {
+	rec := &clipboardRecorder{}
+	m := remappedModel(t, func(kb *config.KeyBindingsConfig) {
+		kb.CopyRecord = []string{"y"}
+	})
+	m.clipboard = rec.write
+	m.Records = []core.TranslationRecord{
+		{ID: "0", SourceLang: "en", TargetLang: "zh", Source: "Hello", Translation: "你好"},
+	}
+	m = m.refreshHistory(false)
+
+	// Custom key copies the active record.
+	r, cmd := m.Update(tea.KeyPressMsg{Text: "y", Code: 'y'})
+	m = r.(Model)
+	if cmd == nil {
+		t.Fatal("custom copy_record key returned nil cmd")
+	}
+	_ = cmd()
+	if len(rec.writes) != 1 || rec.writes[0] != "你好" {
+		t.Fatalf("clipboard writes = %v, want [你好]", rec.writes)
+	}
+
+	// Legacy 'c' is inert in normal mode.
+	_, cmd = m.Update(tea.KeyPressMsg{Text: "c", Code: 'c'})
+	if cmd != nil {
+		t.Errorf("legacy 'c' produced cmd %v after copy_record remap", cmd)
+	}
+	if len(rec.writes) != 1 {
+		t.Errorf("legacy 'c' still copied: %v", rec.writes)
+	}
+
+	// Custom key still types normally in input mode.
+	in, _ := m.enterInputMode()
+	in = pressKey(t, in, tea.KeyPressMsg{Text: "y", Code: 'y'})
+	if got := in.textArea.Value(); got != "y" {
+		t.Errorf("copy_record key in input mode produced %q, want %q", got, "y")
+	}
+}
+
 // TestPartialKeyMapKeepsOtherActionDefaults pins that building the keymap
 // from a config that only rebinds quit leaves every other action at its
 // default keys.
@@ -468,6 +510,7 @@ func TestPartialKeyMapKeepsOtherActionDefaults(t *testing.T) {
 		{"goto_top", km.GotoTop.Keys(), defaults.GotoTop},
 		{"previous_record", km.PreviousRecord.Keys(), defaults.PreviousRecord},
 		{"next_record", km.NextRecord.Keys(), defaults.NextRecord},
+		{"copy_record", km.CopyRecord.Keys(), defaults.CopyRecord},
 		{"retry", km.Retry.Keys(), defaults.Retry},
 		{"dismiss_error", km.DismissError.Keys(), defaults.DismissError},
 		{"cancel_input", km.CancelInput.Keys(), defaults.CancelInput},

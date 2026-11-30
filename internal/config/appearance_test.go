@@ -79,6 +79,12 @@ func TestDefaultAppearanceMatchesOriginalStyles(t *testing.T) {
 	if a.Record.Background != "" {
 		t.Errorf("record.background = %q, want empty (original cards have no background)", a.Record.Background)
 	}
+	if a.Record.ActiveBorderForeground != "86" {
+		t.Errorf("record.active_border_foreground = %q, want %q", a.Record.ActiveBorderForeground, "86")
+	}
+	if a.Record.ActiveBackground != "" {
+		t.Errorf("record.active_background = %q, want empty", a.Record.ActiveBackground)
+	}
 	if a.Source.Foreground != "241" || !a.Source.Bold {
 		t.Errorf("source = (%q, bold=%v), want (%q, bold=true)", a.Source.Foreground, a.Source.Bold, "241")
 	}
@@ -105,11 +111,15 @@ func TestDefaultAppearanceMatchesOriginalStyles(t *testing.T) {
 	if a.Selection.Background != "240" || a.Selection.Foreground != "15" {
 		t.Errorf("selection = (%q,%q), want (%q,%q)", a.Selection.Background, a.Selection.Foreground, "240", "15")
 	}
+	if !a.CopyNotice.Enabled || a.CopyNotice.Text != "Copied" || a.CopyNotice.DurationMs != 1500 ||
+		a.CopyNotice.Foreground != "86" || a.CopyNotice.Background != "" || !a.CopyNotice.Bold {
+		t.Errorf("copy_notice = %+v, want default enabled/Copied/1500/86/empty/bold", a.CopyNotice)
+	}
 }
 
 // --- Key binding defaults ---------------------------------------------------
 
-// TestDefaultKeyBindingsPinAllActions pins all 15 configurable actions to
+// TestDefaultKeyBindingsPinAllActions pins all 16 configurable actions to
 // their documented defaults.
 func TestDefaultKeyBindingsPinAllActions(t *testing.T) {
 	kb := DefaultKeyBindings()
@@ -124,6 +134,7 @@ func TestDefaultKeyBindingsPinAllActions(t *testing.T) {
 		"goto_bottom":     {"end", "G"},
 		"previous_record": {"h"},
 		"next_record":     {"l"},
+		"copy_record":     {"c"},
 		"retry":           {"r"},
 		"dismiss_error":   {"esc"},
 		"cancel_input":    {"esc"},
@@ -142,6 +153,7 @@ func TestDefaultKeyBindingsPinAllActions(t *testing.T) {
 		"goto_bottom":     kb.GotoBottom,
 		"previous_record": kb.PreviousRecord,
 		"next_record":     kb.NextRecord,
+		"copy_record":     kb.CopyRecord,
 		"retry":           kb.Retry,
 		"dismiss_error":   kb.DismissError,
 		"cancel_input":    kb.CancelInput,
@@ -149,8 +161,8 @@ func TestDefaultKeyBindingsPinAllActions(t *testing.T) {
 		"copy_selection":  kb.CopySelection,
 	}
 
-	if len(got) != 15 {
-		t.Fatalf("configurable actions = %d, want 15", len(got))
+	if len(got) != 16 {
+		t.Fatalf("configurable actions = %d, want 16", len(got))
 	}
 	for name, wantKeys := range want {
 		gotKeys := got[name]
@@ -297,7 +309,7 @@ quit = ["x"]
 // --- Validation -------------------------------------------------------------
 
 // TestKeyBindingsValidateRejectsEachEmptyAction proves that every one of the
-// 15 actions rejects an empty binding list, with the action named in the
+// 16 actions rejects an empty binding list, with the action named in the
 // error, while cross-action overlaps stay legal.
 func TestKeyBindingsValidateRejectsEachEmptyAction(t *testing.T) {
 	cases := []struct {
@@ -314,6 +326,7 @@ func TestKeyBindingsValidateRejectsEachEmptyAction(t *testing.T) {
 		{"goto_bottom", func(kb *KeyBindingsConfig) { kb.GotoBottom = nil }},
 		{"previous_record", func(kb *KeyBindingsConfig) { kb.PreviousRecord = nil }},
 		{"next_record", func(kb *KeyBindingsConfig) { kb.NextRecord = nil }},
+		{"copy_record", func(kb *KeyBindingsConfig) { kb.CopyRecord = nil }},
 		{"retry", func(kb *KeyBindingsConfig) { kb.Retry = nil }},
 		{"dismiss_error", func(kb *KeyBindingsConfig) { kb.DismissError = nil }},
 		{"cancel_input", func(kb *KeyBindingsConfig) { kb.CancelInput = nil }},
@@ -392,6 +405,38 @@ func TestFingerprintCoversAppearanceAndKeyBindings(t *testing.T) {
 		}
 	})
 
+	t.Run("copy_record keybinding changes fingerprint", func(t *testing.T) {
+		other := DefaultConfig()
+		other.KeyBindings.CopyRecord = []string{"y"}
+		if base.Fingerprint() == other.Fingerprint() {
+			t.Error("copy_record keybinding change did not change the fingerprint")
+		}
+	})
+
+	t.Run("navigation follow_viewport changes fingerprint", func(t *testing.T) {
+		other := DefaultConfig()
+		other.Navigation.FollowViewport = false
+		if base.Fingerprint() == other.Fingerprint() {
+			t.Error("navigation.follow_viewport change did not change the fingerprint")
+		}
+	})
+
+	t.Run("active record border changes fingerprint", func(t *testing.T) {
+		other := DefaultConfig()
+		other.Appearance.Record.ActiveBorderForeground = "196"
+		if base.Fingerprint() == other.Fingerprint() {
+			t.Error("active_border_foreground change did not change the fingerprint")
+		}
+	})
+
+	t.Run("copy_notice changes fingerprint", func(t *testing.T) {
+		other := DefaultConfig()
+		other.Appearance.CopyNotice.Text = "Done"
+		if base.Fingerprint() == other.Fingerprint() {
+			t.Error("copy_notice change did not change the fingerprint")
+		}
+	})
+
 	t.Run("translation languages do not change fingerprint", func(t *testing.T) {
 		other := DefaultConfig()
 		other.Translation.SourceLang = "ja"
@@ -424,10 +469,13 @@ func TestCreatedDefaultConfigRoundTripsNewSections(t *testing.T) {
 	if cfg.Appearance != DefaultAppearance() {
 		t.Errorf("template appearance = %+v, want defaults", cfg.Appearance)
 	}
+	if cfg.Navigation != DefaultNavigation() {
+		t.Errorf("template navigation = %+v, want defaults", cfg.Navigation)
+	}
 	if err := cfg.KeyBindings.Validate(); err != nil {
 		t.Errorf("template keybindings invalid: %v", err)
 	}
-	if got := cfg.ResolveKeyBindings(); got.Quit[0] != "q" || got.CopySelection[0] != "ctrl+shift+c" {
-		t.Errorf("template keybindings resolve to %v / %v, want defaults", got.Quit, got.CopySelection)
+	if got := cfg.ResolveKeyBindings(); got.Quit[0] != "q" || got.CopySelection[0] != "ctrl+shift+c" || got.CopyRecord[0] != "c" {
+		t.Errorf("template keybindings resolve to %v / %v / %v, want defaults", got.Quit, got.CopySelection, got.CopyRecord)
 	}
 }

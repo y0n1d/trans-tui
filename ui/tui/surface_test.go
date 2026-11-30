@@ -929,3 +929,70 @@ func TestInputPanelBackgroundFillsInteriorWithoutSurfaceBleed(t *testing.T) {
 		}
 	}
 }
+
+// TestActiveAndInactiveRecordBackgroundsWithoutSurfaceBleed verifies that
+// both an active card (using active_background or inheriting record.background)
+// and an inactive card keep their own background across top/side/bottom borders,
+// text, and shorter lines without leaking SurfaceBackground.
+func TestActiveAndInactiveRecordBackgroundsWithoutSurfaceBleed(t *testing.T) {
+	m := newAppearanceModel(t, themeWith(func(a *config.AppearanceConfig) {
+		a.TransparentBackground = false
+		a.Background = "#18181b"
+		a.Record.Background = "#27272a"
+		a.Record.ActiveBackground = "#3f3f46"
+	}), 40, 14)
+	m.Records = []core.TranslationRecord{
+		{SourceLang: "auto", TargetLang: "zh", Source: "so hi", Translation: "嗨"},
+		{SourceLang: "auto", TargetLang: "zh", Source: "nihao", Translation: "你好"},
+	}
+	m.selectedRecord = 0
+	m = m.refreshHistory(false)
+
+	activeBg := color.RGBA{R: 0x3f, G: 0x3f, B: 0x46, A: 0xff}
+	inactiveBg := color.RGBA{R: 0x27, G: 0x27, B: 0x2a, A: 0xff}
+	g := parseView(m.surfaceView())
+
+	// Row 0: header
+	// Rows 1..4: record 0 (active): top border, "so hi", "嗨", bottom border
+	// Rows 5..8: record 1 (inactive): top border, "nihao", "你好", bottom border
+	for y := 1; y <= 4; y++ {
+		for x := 0; x < 40; x++ {
+			if !sameColor(g.rows[y][x].Style.Bg, activeBg) {
+				t.Fatalf("active card cell (%d,%d) content=%q bg = %v, want %v",
+					x, y, g.rows[y][x].Content, g.rows[y][x].Style.Bg, activeBg)
+			}
+		}
+	}
+	for y := 5; y <= 8; y++ {
+		for x := 0; x < 40; x++ {
+			if !sameColor(g.rows[y][x].Style.Bg, inactiveBg) {
+				t.Fatalf("inactive card cell (%d,%d) content=%q bg = %v, want %v",
+					x, y, g.rows[y][x].Content, g.rows[y][x].Style.Bg, inactiveBg)
+			}
+		}
+	}
+
+	// When active_background is omitted, the active card inherits record.background
+	// across borders and shorter lines with zero surface bleed.
+	inherited := newAppearanceModel(t, themeWith(func(a *config.AppearanceConfig) {
+		a.TransparentBackground = false
+		a.Background = "#18181b"
+		a.Record.Background = "#27272a"
+		a.Record.ActiveBackground = ""
+	}), 40, 14)
+	inherited.Records = []core.TranslationRecord{
+		{SourceLang: "auto", TargetLang: "zh", Source: "so hi", Translation: "嗨"},
+	}
+	inherited.selectedRecord = 0
+	inherited = inherited.refreshHistory(false)
+
+	gInh := parseView(inherited.surfaceView())
+	for y := 1; y <= 4; y++ {
+		for x := 0; x < 40; x++ {
+			if !sameColor(gInh.rows[y][x].Style.Bg, inactiveBg) {
+				t.Fatalf("inherited active card cell (%d,%d) content=%q bg = %v, want %v",
+					x, y, gInh.rows[y][x].Content, gInh.rows[y][x].Style.Bg, inactiveBg)
+			}
+		}
+	}
+}

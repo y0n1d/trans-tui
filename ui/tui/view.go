@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
+	xansi "github.com/charmbracelet/x/ansi"
 )
 
 const recordBorderPadding = 2
@@ -41,17 +42,71 @@ func (m Model) renderView() string {
 		sections = append(sections, m.renderLoading())
 	}
 
-	return lipgloss.JoinVertical(lipgloss.Left, sections...)
+	out := lipgloss.JoinVertical(lipgloss.Left, sections...)
+	if !th.HeaderEnabled {
+		if notice := m.renderCopyNotice(); notice != "" && m.terminalWidth > 0 {
+			if idx := strings.IndexByte(out, '\n'); idx < 0 {
+				out = overlayTopRight(out, notice, m.terminalWidth)
+			} else {
+				out = overlayTopRight(out[:idx], notice, m.terminalWidth) + out[idx:]
+			}
+		}
+	}
+	return out
+}
+
+func (m Model) renderCopyNotice() string {
+	th := m.themeOr()
+	if !m.copyNoticeVisible || !th.CopyNoticeEnabled || th.CopyNoticeText == "" {
+		return ""
+	}
+	return th.CopyNotice.Render(th.CopyNoticeText)
+}
+
+func overlayTopRight(line, notice string, width int) string {
+	if width <= 0 {
+		return line
+	}
+	noticeW := xansi.StringWidth(notice)
+	if noticeW >= width {
+		return xansi.Truncate(notice, width, "")
+	}
+	keepW := width - noticeW
+	left := xansi.Truncate(line, keepW, "")
+	if leftW := xansi.StringWidth(left); leftW < keepW {
+		left += strings.Repeat(" ", keepW-leftW)
+	}
+	return left + notice
 }
 
 func (m Model) renderHeader() string {
 	th := m.themeOr()
 	title := th.Header.Render(th.HeaderTitle)
-	if !th.HeaderShowRecordCount {
-		return title
+	left := title
+	if th.HeaderShowRecordCount {
+		recordCount := th.HeaderRecordCount.Render(fmt.Sprintf("Records: %d", len(m.Records)))
+		left = lipgloss.JoinHorizontal(lipgloss.Top, title, " ", recordCount)
 	}
-	recordCount := th.HeaderRecordCount.Render(fmt.Sprintf("Records: %d", len(m.Records)))
-	return lipgloss.JoinHorizontal(lipgloss.Top, title, " ", recordCount)
+
+	notice := m.renderCopyNotice()
+	if notice == "" || m.terminalWidth <= 0 {
+		return left
+	}
+
+	leftW := xansi.StringWidth(left)
+	noticeW := xansi.StringWidth(notice)
+	if leftW+1+noticeW <= m.terminalWidth {
+		return left + strings.Repeat(" ", m.terminalWidth-leftW-noticeW) + notice
+	}
+	if availLeft := m.terminalWidth - noticeW - 1; availLeft > 0 {
+		truncLeft := xansi.Truncate(left, availLeft, "")
+		gap := m.terminalWidth - xansi.StringWidth(truncLeft) - noticeW
+		return truncLeft + strings.Repeat(" ", gap) + notice
+	}
+	if noticeW <= m.terminalWidth {
+		return strings.Repeat(" ", m.terminalWidth-noticeW) + notice
+	}
+	return xansi.Truncate(notice, m.terminalWidth, "")
 }
 
 // renderStatusBar joins the enabled indicators with " | ". Every flag is

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"image/color"
+	"time"
 
 	"charm.land/lipgloss/v2"
 	"github.com/y0n1d/trans-tui/internal/config"
@@ -24,6 +25,9 @@ type Theme struct {
 	ShowQuitHint          bool
 	ShowCancelHint        bool
 	LoadingText           string
+	CopyNoticeEnabled     bool
+	CopyNoticeText        string
+	CopyNoticeDuration    time.Duration
 
 	// Surface-level background (appearance.transparent_background and
 	// appearance.background), resolved once at construction. With
@@ -42,13 +46,18 @@ type Theme struct {
 	HeaderRecordCount lipgloss.Style
 	StatusBar         lipgloss.Style
 	Record            lipgloss.Style
+	ActiveRecord      lipgloss.Style
 	Source            lipgloss.Style
+	ActiveSource      lipgloss.Style
 	Translation       lipgloss.Style
+	ActiveTranslation lipgloss.Style
 	Error             lipgloss.Style
+	ActiveError       lipgloss.Style
 	ErrorPanel        lipgloss.Style
 	Loading           lipgloss.Style
 	InputPanel        lipgloss.Style
 	Selection         lipgloss.Style
+	CopyNotice        lipgloss.Style
 	InputPrompt       lipgloss.Style
 
 	// set marks a Theme as built by NewTheme; the zero value is unset.
@@ -62,6 +71,11 @@ type Theme struct {
 // SurfaceBackground here but only painted when transparent_background is
 // false (see Model.surfaceView).
 func NewTheme(a config.AppearanceConfig) Theme {
+	copyNoticeDuration := time.Duration(a.CopyNotice.DurationMs) * time.Millisecond
+	if copyNoticeDuration <= 0 {
+		copyNoticeDuration = 1500 * time.Millisecond
+	}
+
 	t := Theme{
 		HeaderEnabled:         a.Header.Enabled,
 		HeaderTitle:           a.Header.Title,
@@ -73,6 +87,9 @@ func NewTheme(a config.AppearanceConfig) Theme {
 		ShowQuitHint:          a.StatusBar.ShowQuitHint,
 		ShowCancelHint:        a.StatusBar.ShowCancelHint,
 		LoadingText:           a.Loading.Text,
+		CopyNoticeEnabled:     a.CopyNotice.Enabled,
+		CopyNoticeText:        a.CopyNotice.Text,
+		CopyNoticeDuration:    copyNoticeDuration,
 		SurfaceTransparent:    a.TransparentBackground,
 		SurfaceBackground:     surfaceColor(a.Background),
 		set:                   true,
@@ -108,9 +125,22 @@ func NewTheme(a config.AppearanceConfig) Theme {
 		a.Record.Background, tr,
 	)
 
+	activeBg := a.Record.ActiveBackground
+	if activeBg == "" {
+		activeBg = a.Record.Background
+	}
+	t.ActiveRecord = withPanelBackground(
+		horizontalPadding(borderStyle(lipgloss.NewStyle(), a.Record.ActiveBorderForeground), 1, 1),
+		activeBg, tr,
+	)
+
 	t.Source = withBackground(withBold(withForeground(lipgloss.NewStyle(), a.Source.Foreground), a.Source.Bold), a.Record.Background, tr)
 	t.Translation = withBackground(withForeground(lipgloss.NewStyle(), a.Translation.Foreground), a.Record.Background, tr)
 	t.Error = withBackground(withBold(withForeground(lipgloss.NewStyle(), a.Error.Foreground), a.Error.Bold), a.Record.Background, tr)
+
+	t.ActiveSource = withBackground(withBold(withForeground(lipgloss.NewStyle(), a.Source.Foreground), a.Source.Bold), activeBg, tr)
+	t.ActiveTranslation = withBackground(withForeground(lipgloss.NewStyle(), a.Translation.Foreground), activeBg, tr)
+	t.ActiveError = withBackground(withBold(withForeground(lipgloss.NewStyle(), a.Error.Foreground), a.Error.Bold), activeBg, tr)
 
 	t.ErrorPanel = withPanelBackground(
 		withForeground(
@@ -130,6 +160,14 @@ func NewTheme(a config.AppearanceConfig) Theme {
 	t.Selection = lipgloss.NewStyle().
 		Background(lipgloss.Color(a.Selection.Background)).
 		Foreground(lipgloss.Color(a.Selection.Foreground))
+
+	t.CopyNotice = horizontalPadding(
+		withBackground(
+			withBold(withForeground(lipgloss.NewStyle(), a.CopyNotice.Foreground), a.CopyNotice.Bold),
+			a.CopyNotice.Background, tr,
+		),
+		1, 1,
+	)
 
 	t.InputPrompt = withBackground(withBold(withForeground(lipgloss.NewStyle(), a.Input.PromptForeground), a.Input.PromptBold), a.Input.Background, tr)
 

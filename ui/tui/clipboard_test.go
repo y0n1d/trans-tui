@@ -7,6 +7,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	xansi "github.com/charmbracelet/x/ansi"
+	"github.com/y0n1d/trans-tui/internal/config"
 	"github.com/y0n1d/trans-tui/internal/core"
 )
 
@@ -230,14 +232,111 @@ func TestCopyFailureDoesNotBreakUI(t *testing.T) {
 	}
 }
 
-func TestCopySuccessProducesNoMessage(t *testing.T) {
+func TestCopySuccessEmitsCopiedMsgAndShowsTopRightNotice(t *testing.T) {
 	rec := &clipboardRecorder{}
-	model := clipboardModel(rec, []core.TranslationRecord{
+	records := []core.TranslationRecord{
 		{SourceLang: "en", Source: "Hello World", TargetLang: "ja", Translation: "こんにちは世界"},
-	}, 80)
+	}
 
-	screenY := firstSelectableRow(model) + 1
-	if _, msg := dragSelect(t, model, 2, screenY, 8, screenY); msg != nil {
-		t.Errorf("successful copy should not emit a message, got %#v", msg)
+	// 1. Mouse drag-copy emits clipboardCopiedMsg.
+	dragModel := clipboardModel(rec, records, 80)
+	screenY := firstSelectableRow(dragModel) + 1
+	if _, msg := dragSelect(t, dragModel, 2, screenY, 8, screenY); msg != (clipboardCopiedMsg{}) {
+		t.Fatalf("drag copy msg = %#v, want clipboardCopiedMsg{}", msg)
+	}
+
+	// 2. Normal-mode copy_record ("c") emits clipboardCopiedMsg.
+	recModel := clipboardModel(rec, records, 80)
+	recModel.keyMap = DefaultKeyMap()
+	_, cmd := recModel.Update(tea.KeyPressMsg{Text: "c", Code: 'c'})
+	if cmd == nil {
+		t.Fatal("copy_record returned nil cmd")
+	}
+	if msg := cmd(); msg != (clipboardCopiedMsg{}) {
+		t.Fatalf("copy_record msg = %#v, want clipboardCopiedMsg{}", msg)
+	}
+
+	// 3. Input-mode copy_selection emits clipboardCopiedMsg.
+	inModel := New(core.AppState{}, &core.Service{}, "", "auto", "auto", true, false, DefaultKeyMap(), DefaultTheme())
+	inModel.clipboard = rec.write
+	inModel.textArea.SetValue("hello world")
+	inModel.textArea.BeginSelection(0, 0)
+	inModel.textArea.ExtendSelection(5, 0)
+	inModel.textArea.EndSelection()
+	_, cmd = inModel.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl | tea.ModShift})
+	if cmd == nil {
+		t.Fatal("input copy_selection returned nil cmd")
+	}
+	if msg := cmd(); msg != (clipboardCopiedMsg{}) {
+		t.Fatalf("input copy_selection msg = %#v, want clipboardCopiedMsg{}", msg)
+	}
+
+	// 4. Feeding clipboardCopiedMsg shows top-right notice in both header modes
+	// and narrow widths without altering total view height.
+	for _, headerEnabled := range []bool{true, false} {
+		for _, width := range []int{60, 20, 6} {
+			m := newAppearanceModel(t, themeWith(func(a *config.AppearanceConfig) {
+				a.Header.Enabled = headerEnabled
+			}), width, 12)
+			m.Records = append(m.Records, records...)
+			m = m.refreshHistory(false)
+
+			r, tickCmd := m.Update(clipboardCopiedMsg{})
+			m = r.(Model)
+			if !m.copyNoticeVisible {
+				t.Fatalf("header=%v width=%d: copyNoticeVisible = false, want true", headerEnabled, width)
+			}
+			if tickCmd == nil {
+				t.Fatalf("header=%v width=%d: expected non-nil expiry tick cmd", headerEnabled, width)
+			}
+			view := m.renderView()
+			if got := lipgloss.Height(view); got != 12 {
+				t.Fatalf("header=%v width=%d: view height = %d, want 12", headerEnabled, width, got)
+			}
+			if headerEnabled {
+				if hdrW := xansi.StringWidth(m.renderHeader()); hdrW > width {
+					t.Fatalf("header=%v width=%d: renderHeader width = %d > %d", headerEnabled, width, hdrW, width)
+				}
+			}
+			surfaceRow0 := strings.Split(m.surfaceView(), "\n")[0]
+			if gotW := xansi.StringWidth(surfaceRow0); gotW != width {
+				t.Fatalf("header=%v width=%d: surface row 0 width = %d, want %d", headerEnabled, width, gotW, width)
+			}
+			if width >= 20 && !strings.Contains(surfaceRow0, "Copied") {
+				t.Errorf("header=%v width=%d: row 0 missing notice: %q", headerEnabled, width, surfaceRow0)
+			}
+		}
+	}
+
+	// 5. Expiry timer versioning: stale timer id must not hide a newer notice.
+	m := newAppearanceModel(t, DefaultTheme(), 60, 12)
+	r, _ := m.Update(clipboardCopiedMsg{})
+	m = r.(Model)
+	firstID := m.copyNoticeID
+	r, _ = m.Update(clipboardCopiedMsg{})
+	m = r.(Model)
+	secondID := m.copyNoticeID
+	if secondID <= firstID {
+		t.Fatalf("copyNoticeID did not increment: first=%d second=%d", firstID, secondID)
+	}
+	r, _ = m.Update(copyNoticeExpiredMsg{id: firstID})
+	m = r.(Model)
+	if !m.copyNoticeVisible {
+		t.Error("stale copyNoticeExpiredMsg hid the active notice")
+	}
+	r, _ = m.Update(copyNoticeExpiredMsg{id: secondID})
+	m = r.(Model)
+	if m.copyNoticeVisible {
+		t.Error("matching copyNoticeExpiredMsg did not hide the notice")
+	}
+
+	// 6. Disabled copy_notice suppresses notice and returns nil cmd.
+	disabled := newAppearanceModel(t, themeWith(func(a *config.AppearanceConfig) {
+		a.CopyNotice.Enabled = false
+	}), 60, 12)
+	r, cmd = disabled.Update(clipboardCopiedMsg{})
+	disabled = r.(Model)
+	if disabled.copyNoticeVisible || cmd != nil {
+		t.Errorf("disabled copy_notice: visible=%v cmd=%v, want false/nil", disabled.copyNoticeVisible, cmd)
 	}
 }

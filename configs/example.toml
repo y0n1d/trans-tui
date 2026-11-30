@@ -83,6 +83,16 @@ target_lang = "auto"
 # api_key_env = "BAIDU_OCR_API_KEY"
 # secret_key_env = "BAIDU_OCR_SECRET_KEY"
 
+# --- Navigation ---
+[navigation]
+# When true, after manually scrolling the viewport, pressing previous_record (h)
+# or next_record (l) anchors to the first record header visible in the viewport:
+# h selects the record above it (or clamps to the current record when none
+# precedes it), and l selects that first visible header. Consecutive h/l presses
+# step across records directly so navigation never stalls on short or tall cards.
+# When false, h/l always step relative to the currently active record.
+follow_viewport = true
+
 # --- TUI Appearance ---
 # Colors are ANSI palette numbers ("229") or hex ("#rrggbb"); "" = terminal
 # default. Omitting a section or field keeps the default look.
@@ -128,6 +138,8 @@ padding_right = 1
 # Translation cards in the history list.
 border_foreground = "62"
 background = ""
+active_border_foreground = "86"
+active_background = ""
 
 [appearance.source]
 foreground = "241"
@@ -164,6 +176,15 @@ prompt_bold = true
 background = "240"
 foreground = "15"
 
+[appearance.copy_notice]
+# Brief top-right indicator shown when text is copied to the clipboard.
+enabled = true
+text = "Copied"
+duration_ms = 1500
+foreground = "86"
+background = ""
+bold = true
+
 # --- TUI Key Bindings ---
 # Every action needs at least one key; an empty list is a config error.
 # Keys are Bubble Tea key names: "q", "esc", "enter", "up", "pgdown",
@@ -182,6 +203,7 @@ goto_top = ["home", "g"]
 goto_bottom = ["end", "G"]
 previous_record = ["h"]
 next_record = ["l"]
+copy_record = ["c"]
 retry = ["r"]
 dismiss_error = ["esc"]
 cancel_input = ["esc"]
