@@ -66,6 +66,32 @@ Use a custom config file:
 trans-tui -c /path/to/config.toml "Hello world"
 ```
 
+Display text without translating (for OCR or pipeline display):
+
+```bash
+trans-ocr screenshot.png | trans-tui --display
+```
+
+Check if a `trans-tui` instance is already running (exits `0` if running, `1` otherwise; useful for launcher scripts):
+
+```bash
+trans-tui --check-running
+trans-tui --check-running -c /path/to/config.toml
+```
+
+### CLI Options
+
+| Flag | Description |
+|------|-------------|
+| `-i`, `--input` | Open interactive input mode on startup |
+| `--display` | Display text without translating (e.g. OCR output) |
+| `-c`, `--config PATH` | Use a custom config file instead of the default path |
+| `--check-running` | Exit `0` if a server is running, `1` otherwise (first argument only; accepts `-c`/`--config`) |
+| `-h`, `--help` | Show usage help and exit (first argument only) |
+| `-v`, `--version` | Show version and exit (first argument only) |
+
+Input priority when multiple sources are present: positional text > piped stdin > `-i`/`--input`.
+
 ## OCR
 
 `trans-ocr` is a standalone CLI for OCR. It is **not** a built-in TUI mode.

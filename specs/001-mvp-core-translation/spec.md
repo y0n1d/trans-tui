@@ -4,7 +4,7 @@
 
 **Created**: 2026-09-15
 
-**Status**: Draft
+**Status**: Implemented
 
 **Input**: User description: "基于项目根目录的《my-trans：轻量级 Wayland - Niri 终端翻译工具完整需求规格.md》，实现 trans-tui 的第一个可独立运行 MVP。MVP 聚焦建立最小完整闭环：用户通过 CLI 提供文本，Core 调用可替换的 Translator Provider 完成翻译，结果显示在 Bubble Tea TUI 中；TUI 运行于 foot，通过 Unix Domain Socket 实现后续 CLI 调用复用已有 TUI/Server，而不是创建新的窗口；翻译结果追加到内存历史并支持基本滚动和错误处理。MVP 使用 Go、Bubble Tea、Lip Gloss、Bubbles，并遵守 .specify/memory/constitution.md 和 AGENTS.md。暂不实现 OCR、截图、TTS、复杂 Provider 管理等后续功能，但架构应为这些功能保留清晰扩展点。请只生成 specification，不要编写代码、plan 或 tasks。"
 
