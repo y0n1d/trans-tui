@@ -180,6 +180,7 @@ Default TUI key bindings:
 | Page up / down | `pgup` / `pgdown`, `b` / `f` |
 | Go to top / bottom | `home` / `end`, `g` / `G` |
 | Previous / next record | `h` / `l` |
+| Copy active record | `c` |
 | Retry | `r` |
 | Dismiss error | `esc` |
 | Cancel input | `esc` |
@@ -194,7 +195,18 @@ quit = ["q", "ctrl+c", "esc"]
 manual_input = [",", "，"]
 ```
 
-Every action needs at least one key. Overlapping keys across actions are allowed; the TUI resolves them in a fixed order (dismiss error > quit > manual input > scrolling > navigation > retry; in input mode copy > cancel > submit > typing).
+Every action needs at least one key. Overlapping keys across actions are allowed; the TUI resolves them in a fixed order (dismiss error > quit > manual input > scrolling > navigation > copy record > retry; in input mode copy > cancel > submit > typing).
+
+### Navigation
+
+Left-clicking a card (or pressing `h`/`l`) locks that record so `c` (`copy_record`) copies its translation (or OCR text in display mode). The optional `[navigation]` section controls how `h`/`l` interact with manual scrolling:
+
+```toml
+[navigation]
+follow_viewport = true   # after manual scrolling, h/l anchor to the first visible record header
+```
+
+When `follow_viewport = false`, `h`/`l` always step relative to the currently locked record. Navigation settings participate in the IPC config fingerprint.
 
 ### Appearance
 
@@ -210,6 +222,15 @@ enabled = true                   # false = hide the title row
 
 [appearance.status_bar]
 enabled = true                   # false = hide the info row
+
+[appearance.record]
+active_border_foreground = "86"  # border color for the locked active record
+active_background = ""           # optional background for the locked active record
+
+[appearance.copy_notice]
+enabled = true                   # show a brief top-right notice on copy
+text = "Copied"
+duration_ms = 1500
 ```
 
 Background behavior:
@@ -218,7 +239,7 @@ Background behavior:
 - `background` accepts an ANSI palette number (`"235"`) or a hex color (`"#1e1e1e"`), parsed like every other appearance color. It does not auto-match your terminal background — set it to a color that suits your terminal (it never changes at runtime; the value is part of the IPC config fingerprint, so a second invocation with a different `background` is rejected instead of sending text to the running server). An empty or unparsable value disables the surface fill (component and selection colors still apply).
 - `transparent_background = true`: the TUI paints no surface or component backgrounds at all (only the selection highlight), so your terminal or foot background shows through. How transparent the result looks is capped by the terminal itself (foot's `alpha`/`alpha-mode` settings); the TUI never reads or writes the terminal background (no OSC 11).
 
-Each sub-section (`header`, `status_bar`, `record`, `source`, `translation`, `error`, `error_panel`, `loading`, `input`, `selection`) also accepts the color and display fields listed in `configs/example.toml`. Appearance and keybinding settings are part of the IPC config fingerprint; the translation system prompt is part of it too, while translation languages are not — they are sent with every request.
+Each sub-section (`header`, `status_bar`, `record`, `source`, `translation`, `error`, `error_panel`, `loading`, `input`, `selection`, `copy_notice`) also accepts the color and display fields listed in `configs/example.toml`. Navigation, appearance, and keybinding settings are part of the IPC config fingerprint; the translation system prompt is part of it too, while translation languages are not — they are sent with every request.
 
 ## Providers
 

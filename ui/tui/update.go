@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textarea"
@@ -34,9 +35,9 @@ func (m Model) handleWindowSize(msg tea.WindowSizeMsg) Model {
 // handleKeyPress dispatches one normal-mode key through key.Matches. The
 // check order is the documented precedence when the same key is bound to
 // several actions: dismiss error > quit > manual input > scrolling >
-// paging > record navigation > retry. Esc keeps its dual semantics: with an
-// error visible it dismisses (if bound to dismiss_error), otherwise it
-// quits only when the quit binding contains it.
+// paging > record navigation > copy record > retry. Esc keeps its dual
+// semantics: with an error visible it dismisses (if bound to dismiss_error),
+// otherwise it quits only when the quit binding contains it.
 func (m Model) handleKeyPress(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 	if m.Error != "" && m.keyMap.Matches(msg, m.keyMap.DismissError) {
 		return m.handleDismissError()
@@ -49,21 +50,47 @@ func (m Model) handleKeyPress(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 	}
 	switch {
 	case m.keyMap.Matches(msg, m.keyMap.ScrollUp):
+		before := m.viewport.YOffset()
 		m.viewport.ScrollUp(1)
+		if m.viewport.YOffset() != before {
+			m.scrollDetached = true
+		}
 	case m.keyMap.Matches(msg, m.keyMap.ScrollDown):
+		before := m.viewport.YOffset()
 		m.viewport.ScrollDown(1)
+		if m.viewport.YOffset() != before {
+			m.scrollDetached = true
+		}
 	case m.keyMap.Matches(msg, m.keyMap.PageUp):
+		before := m.viewport.YOffset()
 		m.viewport.HalfPageUp()
+		if m.viewport.YOffset() != before {
+			m.scrollDetached = true
+		}
 	case m.keyMap.Matches(msg, m.keyMap.PageDown):
+		before := m.viewport.YOffset()
 		m.viewport.HalfPageDown()
+		if m.viewport.YOffset() != before {
+			m.scrollDetached = true
+		}
 	case m.keyMap.Matches(msg, m.keyMap.GotoTop):
+		before := m.viewport.YOffset()
 		m.viewport.GotoTop()
+		if m.viewport.YOffset() != before {
+			m.scrollDetached = true
+		}
 	case m.keyMap.Matches(msg, m.keyMap.GotoBottom):
+		before := m.viewport.YOffset()
 		m.viewport.GotoBottom()
+		if m.viewport.YOffset() != before {
+			m.scrollDetached = true
+		}
 	case m.keyMap.Matches(msg, m.keyMap.PreviousRecord):
 		m = m.navigateHistory(-1)
 	case m.keyMap.Matches(msg, m.keyMap.NextRecord):
 		m = m.navigateHistory(1)
+	case m.keyMap.Matches(msg, m.keyMap.CopyRecord):
+		return m.handleCopyRecord()
 	case m.keyMap.Matches(msg, m.keyMap.Retry):
 		return m.handleRetry()
 	}
@@ -132,13 +159,21 @@ func recordIndexForOffset(starts []int, offset int) int {
 	return idx
 }
 
-// navigateHistory moves the history viewport to the record delta rows away
-// from the current one (-1 for h/previous, +1 for l/next) by placing the
-// target record's top border row at the top of the viewport. A target before
-// the first or after the last record is a no-op, so h on the first record and
-// l on the last record (and both keys on an empty history) leave the offset
-// untouched; SetYOffset additionally clamps so the offset can never leave the
-// rendered content.
+// navigateHistory updates the locked active record (-1 for previous, +1 for
+// next) and aligns the viewport to the target record's top border.
+//
+// When follow_viewport is enabled and the user has manually scrolled away
+// (scrollDetached), the first h/l re-anchors from the viewport's top row:
+//   - If the viewport top is strictly inside record cur (its header is off-screen
+//     above and the first visible header is cur+1), h selects cur and l selects
+//     cur+1 (clamped to the last record).
+//   - If the viewport top aligns with cur's header, h selects cur-1 (clamping
+//     to 0 when none precedes it) and l selects cur unless already locked onto
+//     cur, in which case it advances to cur+1.
+//
+// Subsequent h/l presses (or when follow_viewport is false) step directly from
+// the active record so short single-screen cards and consecutive presses never
+// stall.
 func (m Model) navigateHistory(delta int) Model {
 	if delta == 0 || len(m.Records) == 0 {
 		return m
@@ -147,12 +182,90 @@ func (m Model) navigateHistory(delta int) Model {
 	if len(starts) == 0 {
 		return m
 	}
-	target := recordIndexForOffset(starts, m.viewport.YOffset()) + delta
-	if target < 0 || target >= len(starts) {
-		return m
+
+	active := m.activeRecordIndex()
+	var target int
+	if m.followViewport() && m.scrollDetached {
+		top := m.viewport.YOffset()
+		cur := recordIndexForOffset(starts, top)
+		if top > starts[cur] {
+			if delta < 0 {
+				target = cur
+			} else {
+				target = cur + 1
+			}
+		} else {
+			if delta < 0 {
+				target = cur - 1
+			} else if cur != active {
+				target = cur
+			} else {
+				target = cur + 1
+			}
+		}
+		if target < 0 {
+			target = 0
+		}
+		if target >= len(starts) {
+			target = len(starts) - 1
+		}
+	} else {
+		target = active + delta
+		if target < 0 {
+			target = 0
+		}
+		if target >= len(starts) {
+			target = len(starts) - 1
+		}
+		if target == active && !m.scrollDetached {
+			return m
+		}
+	}
+
+	changed := target != active || target != m.selectedRecord
+	m.selectedRecord = target
+	m.scrollDetached = false
+	if changed {
+		m.viewport.SetContent(m.renderRecordsWithHighlight())
 	}
 	m.viewport.SetYOffset(starts[target])
 	return m
+}
+
+func (m Model) handleCopyRecord() (Model, tea.Cmd) {
+	idx := m.activeRecordIndex()
+	if idx < 0 || idx >= len(m.Records) {
+		return m, nil
+	}
+	text := recordCopyText(m.Records[idx])
+	if text == "" {
+		return m, nil
+	}
+	return m, m.copyToClipboard(text)
+}
+
+func recordCopyText(rec core.TranslationRecord) string {
+	if rec.Translation != "" {
+		return rec.Translation
+	}
+	return rec.Source
+}
+
+func (m Model) handleClipboardCopied() (Model, tea.Cmd) {
+	th := m.themeOr()
+	if !th.CopyNoticeEnabled || th.CopyNoticeText == "" {
+		return m, nil
+	}
+	m.copyNoticeID++
+	m.copyNoticeVisible = true
+	id := m.copyNoticeID
+	dur := th.CopyNoticeDuration
+	if dur <= 0 {
+		dur = 1500 * time.Millisecond
+	}
+	return m, tea.Tick(dur, func(time.Time) tea.Msg {
+		return copyNoticeExpiredMsg{id: id}
+	})
 }
 
 func (m Model) handleDisplayText(msg core.DisplayTextMsg) (Model, tea.Cmd) {
@@ -162,6 +275,8 @@ func (m Model) handleDisplayText(msg core.DisplayTextMsg) (Model, tea.Cmd) {
 		SourceLang: "OCR",
 	}
 	m.Records = append(m.Records, record)
+	m.selectedRecord = len(m.Records) - 1
+	m.scrollDetached = false
 	m.Loading = false
 	m.Error = ""
 	m = m.syncInputLayout()
@@ -200,6 +315,8 @@ func (m Model) handleTranslationResult(msg core.TranslationResultMsg) (Model, te
 		Model:       msg.Model,
 	}
 	m.Records = append(m.Records, record)
+	m.selectedRecord = len(m.Records) - 1
+	m.scrollDetached = false
 	m.Loading = false
 	m.Error = ""
 	m.LastFailed = nil
@@ -261,6 +378,8 @@ func (m Model) enterInputMode() (Model, tea.Cmd) {
 	}
 	m.inputMode = true
 	m.inputSelecting = false
+	m.clickPressed = false
+	m.clickRecord = -1
 	m.textArea.Reset()
 	m.textArea.SetValue("")
 	m.textArea.SetHeight(minInputTextAreaHeight)
@@ -346,8 +465,12 @@ func (m Model) handleInputMouse(msg tea.Msg) (Model, tea.Cmd) {
 			return m, cmd
 		}
 		if m.mouseInHistoryViewport(mouse) {
+			before := m.viewport.YOffset()
 			var cmd tea.Cmd
 			m.viewport, cmd = m.viewport.Update(msg)
+			if m.viewport.YOffset() != before {
+				m.scrollDetached = true
+			}
 			return m, cmd
 		}
 		return m, nil

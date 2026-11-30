@@ -10,12 +10,18 @@ import (
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/y0n1d/trans-tui/internal/config"
 	"github.com/y0n1d/trans-tui/internal/core"
 	"github.com/y0n1d/trans-tui/internal/translator"
 )
 
 type InitialTranslationMsg = core.InitialTranslationMsg
 type EnterInputModeMsg = core.EnterInputModeMsg
+
+type navigationConfig struct {
+	followViewport bool
+	set            bool
+}
 
 type Model struct {
 	core.AppState
@@ -42,6 +48,13 @@ type Model struct {
 	displayMode        bool
 	keyMap             KeyMap
 	theme              Theme
+	nav                navigationConfig
+	selectedRecord     int
+	scrollDetached     bool
+	clickRecord        int
+	clickPressed       bool
+	copyNoticeVisible  bool
+	copyNoticeID       int
 }
 
 // New builds the TUI model. theme comes from tui.NewTheme(config.Appearance)
@@ -59,17 +72,19 @@ func New(initial core.AppState, service *core.Service, text, sourceLang, targetL
 	}
 
 	m := Model{
-		AppState:     initial,
-		service:      service,
-		lastText:     text,
-		sourceLang:   sourceLang,
-		targetLang:   targetLang,
-		clipboard:    osc52ClipboardWrite,
-		textArea:     ta,
-		inputInitial: inputInitial,
-		displayMode:  displayMode,
-		keyMap:       km,
-		theme:        theme,
+		AppState:       initial,
+		service:        service,
+		lastText:       text,
+		sourceLang:     sourceLang,
+		targetLang:     targetLang,
+		clipboard:      osc52ClipboardWrite,
+		textArea:       ta,
+		inputInitial:   inputInitial,
+		displayMode:    displayMode,
+		keyMap:         km,
+		theme:          theme,
+		selectedRecord: len(initial.Records) - 1,
+		clickRecord:    -1,
 	}
 
 	if inputInitial {
@@ -80,6 +95,35 @@ func New(initial core.AppState, service *core.Service, text, sourceLang, targetL
 	}
 
 	return m
+}
+
+// WithNavigation configures record navigation behavior on the Model.
+func (m Model) WithNavigation(cfg config.NavigationConfig) Model {
+	m.nav = navigationConfig{
+		followViewport: cfg.FollowViewport,
+		set:            true,
+	}
+	return m
+}
+
+func (m Model) followViewport() bool {
+	if !m.nav.set {
+		return true
+	}
+	return m.nav.followViewport
+}
+
+func (m Model) activeRecordIndex() int {
+	if len(m.Records) == 0 {
+		return -1
+	}
+	if m.selectedRecord < 0 {
+		return 0
+	}
+	if m.selectedRecord >= len(m.Records) {
+		return len(m.Records) - 1
+	}
+	return m.selectedRecord
 }
 
 // newInputTextArea builds the single input component used by the TUI. Its
@@ -188,6 +232,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case core.DisplayTextMsg:
 		return m.handleDisplayText(msg)
 
+	case clipboardCopiedMsg:
+		return m.handleClipboardCopied()
+
+	case copyNoticeExpiredMsg:
+		if msg.id == m.copyNoticeID {
+			m.copyNoticeVisible = false
+		}
+		return m, nil
+
 	case clipboardErrorMsg:
 		return m.handleClipboardError(msg)
 	}
@@ -244,6 +297,8 @@ func (m Model) handleInitialTranslation() (Model, tea.Cmd) {
 			SourceLang: "OCR",
 		}
 		m.Records = append(m.Records, record)
+		m.selectedRecord = len(m.Records) - 1
+		m.scrollDetached = false
 		return m.refreshHistory(true), nil
 	}
 	m.Loading = true
