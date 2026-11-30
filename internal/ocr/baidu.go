@@ -4,8 +4,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -113,29 +113,29 @@ func (b *baiduOCR) Recognize(ctx context.Context, image []byte) (string, error) 
 	}
 
 	// Create request.
-	ocrURL := b.baseURL + b.endpoint + "?access_token=" + accessToken
+	ocrURL := b.baseURL + b.endpoint + "?access_token=" + url.QueryEscape(accessToken)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ocrURL, strings.NewReader(form.Encode()))
 	if err != nil {
-		return "", fmt.Errorf("failed to create request: %w", err)
+		return "", fmt.Errorf("failed to create request: %w", sanitizeURLError(err))
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
 	// Send request.
 	resp, err := b.httpClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("OCR request failed: %w", err)
+		return "", fmt.Errorf("OCR request failed: %w", sanitizeURLError(err))
 	}
 	defer resp.Body.Close()
 
 	// Read response body.
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBody(resp.Body)
 	if err != nil {
 		return "", fmt.Errorf("failed to read response body: %w", err)
 	}
 
 	// Check HTTP status.
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("OCR request failed with status %d: %s", resp.StatusCode, string(body))
+		return "", fmt.Errorf("OCR request failed with status %d: %s", resp.StatusCode, errorSnippet(body))
 	}
 
 	// Parse response.
@@ -171,22 +171,22 @@ func (b *baiduOCR) getAccessToken(ctx context.Context) (string, error) {
 	tokenURL := b.baseURL + baiduTokenPath + "?" + params.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, tokenURL, nil)
 	if err != nil {
-		return "", fmt.Errorf("failed to create token request: %w", err)
+		return "", fmt.Errorf("failed to create token request: %w", sanitizeURLError(err))
 	}
 
 	resp, err := b.httpClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("token request failed: %w", err)
+		return "", fmt.Errorf("token request failed: %w", sanitizeURLError(err))
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBody(resp.Body)
 	if err != nil {
 		return "", fmt.Errorf("failed to read token response body: %w", err)
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("token request failed with status %d: %s", resp.StatusCode, string(body))
+		return "", fmt.Errorf("token request failed with status %d: %s", resp.StatusCode, errorSnippet(body))
 	}
 
 	var tokenResp baiduTokenResponse
@@ -218,4 +218,41 @@ type baiduOCRResponse struct {
 // baiduWordItem represents a single line of recognized text.
 type baiduWordItem struct {
 	Words string `json:"words"`
+}
+
+// sanitizeURLError strips sensitive OAuth/token query parameters from *url.Error
+// URLs while preserving Op and Err for errors.Unwrap/Is/As.
+func sanitizeURLError(err error) error {
+	var ue *url.Error
+	if !errors.As(err, &ue) {
+		return err
+	}
+	return &url.Error{
+		Op:  ue.Op,
+		URL: redactURLParams(ue.URL, "client_id", "client_secret", "access_token"),
+		Err: ue.Err,
+	}
+}
+
+func redactURLParams(rawURL string, keys ...string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		if idx := strings.IndexByte(rawURL, '?'); idx != -1 {
+			return rawURL[:idx]
+		}
+		return rawURL
+	}
+	q := u.Query()
+	changed := false
+	for _, k := range keys {
+		if q.Has(k) {
+			q.Del(k)
+			changed = true
+		}
+	}
+	if !changed {
+		return rawURL
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
 }

@@ -788,3 +788,47 @@ func TestPaintSurfaceHexBackground(t *testing.T) {
 		}
 	}
 }
+
+// TestRecordBordersRespectOpaqueAndTransparentBackground verifies that custom
+// top and bottom card borders carry Record.Background when configured in opaque
+// mode, and emit no background in transparent mode.
+func TestRecordBordersRespectOpaqueAndTransparentBackground(t *testing.T) {
+	rec := core.TranslationRecord{
+		SourceLang: "en", TargetLang: "ja", Source: "Hello", Translation: "こんにちは",
+		Provider: "mock", Model: "model-1",
+	}
+
+	opaque := newAppearanceModel(t, themeWith(func(a *config.AppearanceConfig) {
+		a.TransparentBackground = false
+		a.Background = "235"
+		a.Record.Background = "17"
+	}), 60, 12)
+	opaque.Records = append(opaque.Records, rec)
+	opaque = opaque.refreshHistory(false)
+
+	gOpaque := parseView(opaque.surfaceView())
+	compCard := lipgloss.Color("17")
+	// Row 0 = header, Row 1 = top border, Row 2 = source, Row 3 = translation, Row 4 = bottom border.
+	requireBg(t, gOpaque, 0, 1, compCard, "top border left corner in opaque mode")
+	requireBg(t, gOpaque, 30, 1, compCard, "top border label in opaque mode")
+	requireBg(t, gOpaque, 59, 1, compCard, "top border right corner in opaque mode")
+	requireBg(t, gOpaque, 0, 4, compCard, "bottom border left corner in opaque mode")
+	requireBg(t, gOpaque, 55, 4, compCard, "bottom border model label in opaque mode")
+	requireBg(t, gOpaque, 59, 4, compCard, "bottom border right corner in opaque mode")
+
+	transparent := newAppearanceModel(t, themeWith(func(a *config.AppearanceConfig) {
+		a.TransparentBackground = true
+		a.Background = "235"
+		a.Record.Background = "17"
+	}), 60, 12)
+	transparent.Records = append(transparent.Records, rec)
+	transparent = transparent.refreshHistory(false)
+
+	raw := transparent.renderView()
+	if strings.Contains(raw, "48;5;17") {
+		t.Errorf("transparent render contains record background escape sequence: %q", raw)
+	}
+	gTrans := parseView(transparent.surfaceView())
+	requireNoBg(t, gTrans, 0, 1, "top border in transparent mode")
+	requireNoBg(t, gTrans, 0, 4, "bottom border in transparent mode")
+}

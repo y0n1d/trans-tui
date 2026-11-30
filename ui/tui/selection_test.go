@@ -275,12 +275,25 @@ func TestRowSelectionCellRange(t *testing.T) {
 	}
 }
 
-func TestRuneWidth(t *testing.T) {
-	if got := runeWidth([]rune("Hello")); got != 5 {
-		t.Errorf("ASCII: expected 5, got %d", got)
+// Tab stops are computed from display width, so the width model must match
+// the renderer's: ASCII advances 1, CJK advances 2, and a ZWJ emoji advances
+// as one cluster rather than as its individual code points.
+func TestSanitizeDisplayTabStopsUseGraphemeWidth(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"ascii", "ab\tc", "ab      c"},
+		{"cjk", "你\tc", "你      c"},
+		{"zwj emoji counts as two cells", "👨‍👩‍👧‍👦\tc", "👨‍👩‍👧‍👦      c"},
 	}
-	if got := runeWidth([]rune("你好")); got != 4 {
-		t.Errorf("CJK: expected 4, got %d", got)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := sanitizeDisplay(tc.in); got != tc.want {
+				t.Errorf("sanitizeDisplay(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
 	}
 }
 

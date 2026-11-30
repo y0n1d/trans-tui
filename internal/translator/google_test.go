@@ -3,9 +3,11 @@ package translator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -318,5 +320,57 @@ func TestGoogle_Translate_SourceSpecificLang(t *testing.T) {
 	}
 	if receivedReq.Target != "en" {
 		t.Errorf("expected target='en', got '%s'", receivedReq.Target)
+	}
+}
+
+type failingRoundTripper struct {
+	err error
+}
+
+func (f failingRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, f.err
+}
+
+func TestGoogle_Translate_TransportErrorRedactsAPIKey(t *testing.T) {
+	const secretKey = "super-secret-google-key-xyz"
+	t.Setenv("TEST_GOOGLE_REDACT_KEY", secretKey)
+
+	sentinel := errors.New("dial tcp: connection refused")
+	provider := &GoogleProvider{
+		baseURL:   "https://translation.googleapis.com/language/translate/v2",
+		apiKeyEnv: "TEST_GOOGLE_REDACT_KEY",
+		client:    &http.Client{Transport: failingRoundTripper{err: sentinel}},
+	}
+
+	_, err := provider.Translate(context.Background(), TranslationRequest{
+		Text:       "Hello",
+		TargetLang: "zh",
+	})
+	if err == nil {
+		t.Fatal("expected error for transport failure")
+	}
+	if strings.Contains(err.Error(), secretKey) {
+		t.Fatalf("error leaked API key: %v", err)
+	}
+	if !errors.Is(err, sentinel) {
+		t.Errorf("expected wrapped sentinel error via errors.Is, got: %v", err)
+	}
+}
+
+func TestGoogle_Translate_InvalidURLRedactsAPIKey(t *testing.T) {
+	const secretKey = "super-secret-google-key-invalid-url"
+	t.Setenv("TEST_GOOGLE_INVALID_URL_KEY", secretKey)
+
+	provider := NewGoogleProvider("http://example.com/\x7f", "TEST_GOOGLE_INVALID_URL_KEY", 5, true)
+
+	_, err := provider.Translate(context.Background(), TranslationRequest{
+		Text:       "Hello",
+		TargetLang: "zh",
+	})
+	if err == nil {
+		t.Fatal("expected error for invalid URL")
+	}
+	if strings.Contains(err.Error(), secretKey) {
+		t.Fatalf("error leaked API key on invalid URL: %v", err)
 	}
 }

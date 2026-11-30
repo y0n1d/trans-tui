@@ -66,6 +66,32 @@ cat image.png | trans-ocr - | trans-tui
 trans-tui -c /path/to/config.toml "Hello world"
 ```
 
+直接显示文本而不翻译（适用于 OCR 结果展示）：
+
+```bash
+trans-ocr screenshot.png | trans-tui --display
+```
+
+检查 `trans-tui` 实例是否正在运行（运行中退出 `0`，否则退出 `1`；供启动脚本使用）：
+
+```bash
+trans-tui --check-running
+trans-tui --check-running -c /path/to/config.toml
+```
+
+### 命令行选项
+
+| 选项 | 说明 |
+|------|------|
+| `-i`, `--input` | 启动时直接打开交互式输入面板 |
+| `--display` | 仅展示文本而不进行翻译（例如 OCR 输出） |
+| `-c`, `--config PATH` | 指定自定义配置文件路径 |
+| `--check-running` | 若服务端正在运行则退出 `0`，否则退出 `1`（仅作为首个参数识别；可后接 `-c`/`--config`） |
+| `-h`, `--help` | 显示帮助信息并退出（仅作为首个参数识别） |
+| `-v`, `--version` | 显示版本号并退出（仅作为首个参数识别） |
+
+输入源优先级（由高到低）：命令行位置参数文本 > stdin 管道输入 > `-i`/`--input`。
+
 ## OCR
 
 `trans-ocr` 是一个独立的 OCR 命令行工具，**不是** TUI 的内置 OCR 模式。

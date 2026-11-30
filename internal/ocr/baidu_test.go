@@ -3,6 +3,7 @@ package ocr
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -554,5 +555,110 @@ func TestRecognize_SizeCheckUsesURLEncoding(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "image too large") {
 		t.Errorf("expected size-related error, got: %v", err)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestRecognize_TokenTransportErrorRedactsCredentials(t *testing.T) {
+	const apiKey = "baidu-secret-api-key-111"
+	const secretKey = "baidu-secret-key-222"
+	t.Setenv("TEST_BAIDU_API_KEY", apiKey)
+	t.Setenv("TEST_BAIDU_SECRET_KEY", secretKey)
+
+	sentinel := errors.New("dial tcp: connection refused")
+	cfg := testBaiduConfig("https://aip.baidubce.com")
+	b, err := newBaiduOCR(cfg)
+	if err != nil {
+		t.Fatalf("newBaiduOCR: %v", err)
+	}
+	b.httpClient = &http.Client{
+		Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, sentinel
+		}),
+	}
+
+	_, err = b.Recognize(context.Background(), []byte("fake image"))
+	if err == nil {
+		t.Fatal("expected error for token transport failure")
+	}
+	if strings.Contains(err.Error(), apiKey) {
+		t.Fatalf("error leaked client_id: %v", err)
+	}
+	if strings.Contains(err.Error(), secretKey) {
+		t.Fatalf("error leaked client_secret: %v", err)
+	}
+	if !errors.Is(err, sentinel) {
+		t.Errorf("expected wrapped sentinel error via errors.Is, got: %v", err)
+	}
+}
+
+func TestRecognize_OCRTransportErrorRedactsAndEscapesAccessToken(t *testing.T) {
+	const apiKey = "baidu-secret-api-key-333"
+	const secretKey = "baidu-secret-key-444"
+	const accessToken = "tok+slash/eq=secret999"
+	t.Setenv("TEST_BAIDU_API_KEY", apiKey)
+	t.Setenv("TEST_BAIDU_SECRET_KEY", secretKey)
+
+	tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(baiduTokenResponse{AccessToken: accessToken, ExpiresIn: 2592000})
+	}))
+	defer tokenSrv.Close()
+
+	sentinel := errors.New("unexpected EOF")
+	var capturedRawQuery string
+	cfg := testBaiduConfig(tokenSrv.URL)
+	b, err := newBaiduOCR(cfg)
+	if err != nil {
+		t.Fatalf("newBaiduOCR: %v", err)
+	}
+	baseRT := http.DefaultTransport
+	b.httpClient = &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if strings.HasPrefix(r.URL.Path, "/oauth/") {
+				return baseRT.RoundTrip(r)
+			}
+			capturedRawQuery = r.URL.RawQuery
+			return nil, sentinel
+		}),
+	}
+
+	_, err = b.Recognize(context.Background(), []byte("fake image"))
+	if err == nil {
+		t.Fatal("expected error for OCR transport failure")
+	}
+	if !strings.Contains(capturedRawQuery, "access_token=tok%2Bslash%2Feq%3Dsecret999") {
+		t.Errorf("expected escaped access_token in query, got %q", capturedRawQuery)
+	}
+	if strings.Contains(err.Error(), "secret999") {
+		t.Fatalf("error leaked access_token: %v", err)
+	}
+	if !errors.Is(err, sentinel) {
+		t.Errorf("expected wrapped sentinel error via errors.Is, got: %v", err)
+	}
+}
+
+func TestRecognize_InvalidURLRedactsCredentials(t *testing.T) {
+	const apiKey = "baidu-invalid-url-key"
+	const secretKey = "baidu-invalid-url-secret"
+	t.Setenv("TEST_BAIDU_API_KEY", apiKey)
+	t.Setenv("TEST_BAIDU_SECRET_KEY", secretKey)
+
+	cfg := testBaiduConfig("http://example.com/\x7f")
+	b, err := newBaiduOCR(cfg)
+	if err != nil {
+		t.Fatalf("newBaiduOCR: %v", err)
+	}
+
+	_, err = b.Recognize(context.Background(), []byte("fake image"))
+	if err == nil {
+		t.Fatal("expected error for invalid URL")
+	}
+	if strings.Contains(err.Error(), apiKey) || strings.Contains(err.Error(), secretKey) {
+		t.Fatalf("error leaked credentials on invalid URL: %v", err)
 	}
 }

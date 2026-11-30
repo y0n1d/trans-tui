@@ -15,11 +15,18 @@ import (
 	"os"
 	"os/signal"
 	"regexp"
+	"syscall"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 )
 
+// newProvider builds the translator for cfg.Provider.Type.
+//
+// Every default (api_key_env per type, base URLs, timeout) is already resolved
+// by config.Normalize, so this function only reads fields — it never invents
+// fallbacks. Duplicating them here is exactly how the OPENAI_API_KEY default
+// used to leak into google/deepl configs.
 func newProvider(cfg config.Config) (translator.Translator, error) {
 	switch cfg.Provider.Type {
 	case "openai-compatible":
@@ -37,19 +44,16 @@ func newProvider(cfg config.Config) (translator.Translator, error) {
 			SystemPrompt: cfg.Translation.SystemPrompt,
 		}), nil
 	case "google":
-		apiKeyEnv := cfg.Provider.APIKeyEnv
-		if apiKeyEnv == "" {
-			apiKeyEnv = "GOOGLE_TRANSLATE_API_KEY"
-		}
-		return translator.NewGoogleProvider("", apiKeyEnv, cfg.Provider.Timeout, cfg.Provider.Proxy), nil
+		return translator.NewGoogleProvider(
+			cfg.Provider.Google.BaseURL,
+			cfg.Provider.APIKeyEnv,
+			cfg.Provider.Timeout,
+			cfg.Provider.Proxy,
+		), nil
 	case "deepl":
-		apiKeyEnv := cfg.Provider.APIKeyEnv
-		if apiKeyEnv == "" {
-			apiKeyEnv = "DEEPL_API_KEY"
-		}
 		return translator.NewDeepLProvider(
 			cfg.Provider.DeepL.BaseURL,
-			apiKeyEnv,
+			cfg.Provider.APIKeyEnv,
 			cfg.Provider.Timeout,
 			cfg.Provider.Proxy,
 		), nil
@@ -63,10 +67,6 @@ func newProvider(cfg config.Config) (translator.Translator, error) {
 	default:
 		return nil, fmt.Errorf("unknown provider type: %s", cfg.Provider.Type)
 	}
-}
-
-func SocketPath() string {
-	return config.DefaultConfig().SocketPath
 }
 
 func isAlive(socketPath string) bool {
@@ -255,6 +255,18 @@ func newIPCHandler(cfg config.Config, svc *core.Service, ipcCh chan<- tea.Msg) f
 			TargetLang: req.TargetLang,
 		})
 		if err != nil {
+			// A superseded request must not reach the TUI as an error: the
+			// newer request is still running and owns Loading, the error
+			// panel and LastFailed. Only the still-waiting client of this
+			// (cancelled) request learns what happened to it.
+			if errors.Is(err, core.ErrSuperseded) {
+				return ipc.Response{
+					Version:   ipc.ProtocolVersion,
+					RequestID: req.RequestID,
+					OK:        false,
+					Error:     core.ErrSuperseded.Error(),
+				}
+			}
 			ipcCh <- core.TranslationErrorMsg{
 				RequestID:  req.RequestID,
 				Source:     req.Text,
@@ -320,7 +332,21 @@ func runServer(text string, inputInitial, displayMode bool, cfg config.Config) {
 
 	handler := newIPCHandler(cfg, svc, ipcCh)
 
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	// SIGINT, SIGTERM and SIGHUP all mean "shut down", and this context is
+	// the single owner of that decision: it tears down the IPC server and
+	// removes the socket. SIGHUP is in the set because the process outlives
+	// its terminal in normal use (launched from a compositor keybinding), so
+	// a hangup must not kill it without removing the socket — a stale socket
+	// path makes every later launch see a zombie server.
+	//
+	// Bubble Tea's own signal handler is disabled below (WithoutSignalHandler)
+	// precisely so this is the only one. Two handlers racing is a deadlock,
+	// not redundant safety: bubbletea sends its QuitMsg with an unguarded
+	// `p.msgs <- QuitMsg{}` on an unbuffered channel, so if our p.Quit() wins
+	// the single receive, that goroutine blocks forever and p.Run's shutdown
+	// waits on it forever too — the terminal is never restored and the
+	// process hangs. One owner, no race.
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer cancel()
 
 	if err := startIPCServer(ctx, cfg.SocketPath, handler); err != nil {
@@ -337,7 +363,11 @@ func runServer(text string, inputInitial, displayMode bool, cfg config.Config) {
 
 	tuiModel := tui.New(initialState, svc, text, cfg.Translation.SourceLang, cfg.Translation.TargetLang, inputInitial, displayMode, km, theme)
 
-	p := tea.NewProgram(tuiModel)
+	// WithoutSignalHandler: signals are handled by the NotifyContext above,
+	// which owns cleanup and quits the program. Leaving bubbletea's handler
+	// enabled would race two senders onto its unbuffered message channel and
+	// can deadlock shutdown (see the comment on the NotifyContext).
+	p := tea.NewProgram(tuiModel, tea.WithoutSignalHandler())
 
 	go func() {
 		for msg := range ipcCh {
@@ -345,9 +375,14 @@ func runServer(text string, inputInitial, displayMode bool, cfg config.Config) {
 		}
 	}()
 
+	// One shutdown path for every signal in the NotifyContext set: remove the
+	// socket first, then end p.Run. With bubbletea's signal handler disabled a
+	// signal is the only thing that takes this path, so p.Quit() cannot race
+	// another sender. Quit is a no-op if the program has already exited.
 	go func() {
 		<-ctx.Done()
 		cleanup(cfg.SocketPath)
+		p.Quit()
 	}()
 
 	// The initial translation is not sent from here anymore: the TUI schedules

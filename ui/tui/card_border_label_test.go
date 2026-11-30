@@ -553,3 +553,27 @@ func TestSemanticSelectionExcludesModelLabel(t *testing.T) {
 		}
 	}
 }
+
+// TestTopBorderDisplayModeOmitsEmptyTarget verifies that display-only records
+// with an empty TargetLang render [<SourceLang>] instead of [<SourceLang>] → [].
+func TestTopBorderDisplayModeOmitsEmptyTarget(t *testing.T) {
+	model := Model{viewport: viewportForTest(60, 20)}
+	record := core.TranslationRecord{
+		SourceLang: "OCR",
+		Source:     "Captured text",
+	}
+	model.Records = append(model.Records, record)
+	model.buildSemanticMap(model.Records, 60)
+
+	card := model.renderRecordHighlighted(record, 60, 0)
+	if got := lipgloss.Width(card); got != 60 {
+		t.Fatalf("card width = %d, want 60", got)
+	}
+	topLine := strings.Split(card, "\n")[0]
+	if !strings.Contains(topLine, "[OCR]") {
+		t.Errorf("top border missing [OCR]: %q", topLine)
+	}
+	if strings.Contains(topLine, "→") || strings.Contains(topLine, "[]") {
+		t.Errorf("display-mode top border should omit arrow and empty target: %q", topLine)
+	}
+}

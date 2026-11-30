@@ -20,6 +20,15 @@ type TranslationErrorMsg struct {
 	TargetLang string
 }
 
+// TranslationSupersededMsg reports that a translation was abandoned because a
+// newer one replaced it. It is deliberately distinct from
+// TranslationErrorMsg: it must not clear Loading (the newer request still
+// owns it), must not populate the error panel, and must not become the retry
+// target. Handlers treat it as a no-op.
+type TranslationSupersededMsg struct {
+	RequestID string
+}
+
 // TranslationStartedMsg signals that a translation has begun. It is emitted
 // only for translations initiated outside the TUI model (the IPC handler), so
 // the model can raise its existing Loading indicator at the same edge its own

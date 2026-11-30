@@ -28,6 +28,10 @@ type cliOptions struct {
 	displayMode  bool
 	cfgPath      string
 	textParts    []string
+	// parseErr is set when the command line is malformed (currently only a
+	// -c/--config flag with no following argument). main reports it on stderr
+	// and exits non-zero; it is not an error in the flags' values.
+	parseErr error
 }
 
 // text returns the positional text joined into one string, as the CLI
@@ -71,6 +75,11 @@ func parseArgs(args []string) cliOptions {
 			if i+1 < len(args) {
 				opts.cfgPath = args[i+1]
 				i++ // skip the value
+			} else {
+				// Silently ignoring the flag would load the default config
+				// while the user believes another file was used; report it
+				// the same way trans-ocr does.
+				opts.parseErr = fmt.Errorf("%s requires an argument", args[i])
 			}
 		default:
 			opts.textParts = append(opts.textParts, args[i])
@@ -95,6 +104,12 @@ func resolveText(opts cliOptions) string {
 
 func main() {
 	opts := parseArgs(os.Args[1:])
+
+	if opts.parseErr != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", opts.parseErr)
+		fmt.Fprintf(os.Stderr, "Usage: trans-tui [-i] [--display] [-c config] <text>\n")
+		os.Exit(2)
+	}
 
 	if opts.action == actionHelp {
 		fmt.Println("Usage: trans-tui [-i] [--display] [-c config] <text>")

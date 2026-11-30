@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -99,7 +98,7 @@ func (p *DeepLProvider) Translate(ctx context.Context, req TranslationRequest) (
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := readBody(resp.Body)
 	if err != nil {
 		return TranslationResult{}, fmt.Errorf("failed to read response body: %w", err)
 	}
@@ -113,7 +112,7 @@ func (p *DeepLProvider) Translate(ctx context.Context, req TranslationRequest) (
 		if json.Unmarshal(respBody, &infraResp) == nil && infraResp.Error.Message != "" {
 			return TranslationResult{}, fmt.Errorf("DeepL API error (%d): %s", resp.StatusCode, infraResp.Error.Message)
 		}
-		return TranslationResult{}, fmt.Errorf("DeepL API returned status %d: %s", resp.StatusCode, string(respBody))
+		return TranslationResult{}, fmt.Errorf("DeepL API returned status %d: %s", resp.StatusCode, errorSnippet(respBody))
 	}
 
 	var deeplResp deeplResponse

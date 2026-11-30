@@ -4,12 +4,12 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/aymanbagabas/go-osc52/v2"
 	xansi "github.com/charmbracelet/x/ansi"
-	"github.com/mattn/go-runewidth"
 	"github.com/y0n1d/trans-tui/internal/core"
 )
 
@@ -28,6 +28,13 @@ type semanticLine struct {
 	text        []rune
 	recordIndex int
 	selectable  bool
+	// rowStart/rowEnd bound this logical line's visual rows inside the
+	// model's semRows slice: rows[rowStart:rowEnd] all have LineID equal to
+	// this line's index. Recording the range makes lookup by position exact
+	// (two lines with identical text are still distinguishable) and turns
+	// per-line rendering into a slice walk instead of a scan of every row.
+	rowStart int
+	rowEnd   int
 }
 
 type semanticRow struct {
@@ -228,7 +235,7 @@ func cellColToCharIndex(text []rune, startChar, endChar, targetCell int) int {
 		if cell >= targetCell {
 			return i
 		}
-		n, w := firstGraphemeWidth(text[i:endChar])
+		n, w := firstGraphemeWidthRunes(text[i:endChar])
 		if n < 1 {
 			break
 		}
@@ -238,19 +245,41 @@ func cellColToCharIndex(text []rune, startChar, endChar, targetCell int) int {
 	return endChar
 }
 
-// firstGraphemeWidth returns the number of runes and the display width of the
+// firstGraphemeWidth returns the number of bytes and the display width of the
 // first grapheme cluster in text. It uses the same width model as lipgloss
 // (charmbracelet/x/ansi grapheme widths) so the semantic map and the renderer
 // never disagree about how wide a cell sequence is.
-func firstGraphemeWidth(text []rune) (runeCount, width int) {
-	if len(text) == 0 {
+//
+// It reports BYTES, not runes, and takes a string rather than a []rune slice:
+// the caller advances through the text by the returned count, and converting a
+// []rune to a string per call would copy the entire remaining suffix each time
+// (quadratic in the length of a long line, which is what a one-line OCR
+// result is).
+func firstGraphemeWidth(text string) (byteCount, width int) {
+	if text == "" {
 		return 0, 0
 	}
-	cluster, w := xansi.FirstGraphemeCluster(string(text), xansi.GraphemeWidth)
+	cluster, w := xansi.FirstGraphemeCluster(text, xansi.GraphemeWidth)
 	if cluster == "" {
 		return 0, 0
 	}
-	return len([]rune(cluster)), w
+	return len(cluster), w
+}
+
+// firstGraphemeWidthRunes is the []rune form for callers that index runes.
+// It is only used on short slices (a single wrapped row, one input line), so
+// the string conversion here is not a hot path; buildVisualRows, which walks
+// whole documents, uses the byte form above.
+func firstGraphemeWidthRunes(text []rune) (runeCount, width int) {
+	if len(text) == 0 {
+		return 0, 0
+	}
+	s := string(text)
+	cluster, w := xansi.FirstGraphemeCluster(s, xansi.GraphemeWidth)
+	if cluster == "" {
+		return 0, 0
+	}
+	return utf8.RuneCountInString(cluster), w
 }
 
 // displayWidth returns the terminal cell width of text using the same
@@ -289,12 +318,18 @@ func (m *Model) buildSemanticMap(records []core.TranslationRecord, viewportWidth
 	addLine := func(recordIndex int, text string, selectable bool, leftPad, rightPad int) {
 		runes := []rune(sanitizeDisplay(text))
 		lineID := len(lines)
-		lines = append(lines, semanticLine{text: runes, recordIndex: recordIndex, selectable: selectable})
 		lineWrap := wrapWidth - leftPad - rightPad
 		if lineWrap < 1 {
 			lineWrap = 1
 		}
-		for _, vr := range buildVisualRows(runes, lineWrap) {
+		vrows := buildVisualRows(runes, lineWrap)
+		if len(vrows) == 0 {
+			// Lip Gloss still renders one empty body line inside the card for
+			// an empty string, so keep one semantic row to preserve alignment.
+			vrows = []charSpan{{StartChar: 0, EndChar: 0}}
+		}
+		rowStart := len(rows)
+		for _, vr := range vrows {
 			cellWidth := displayWidth(runes[vr.StartChar:vr.EndChar])
 			rows = append(rows, semanticRow{
 				LineID:     lineID,
@@ -305,10 +340,19 @@ func (m *Model) buildSemanticMap(records []core.TranslationRecord, viewportWidth
 				Selectable: selectable,
 			})
 		}
+		lines = append(lines, semanticLine{
+			text:        runes,
+			recordIndex: recordIndex,
+			selectable:  selectable,
+			rowStart:    rowStart,
+			rowEnd:      len(rows),
+		})
 	}
 
+	lineStart := make([]int, len(records))
 	for i, rec := range records {
 		addPlaceholder() // record top border
+		lineStart[i] = len(lines)
 		addLine(i, rec.Source, true, 0, 0)
 		if rec.Error != "" {
 			addLine(i, fmt.Sprintf("Error: %s", rec.Error), true, 0, 0)
@@ -322,6 +366,7 @@ func (m *Model) buildSemanticMap(records []core.TranslationRecord, viewportWidth
 
 	m.semLines = lines
 	m.semRows = rows
+	m.semRecordLineStart = lineStart
 }
 
 // sanitizeDisplay normalizes text before it is measured, wrapped and rendered.
@@ -330,8 +375,8 @@ func (m *Model) buildSemanticMap(records []core.TranslationRecord, viewportWidth
 // system. It:
 //   - converts CRLF and lone CR to LF (a bare '\r' inside a bordered line
 //     makes the terminal return to column 0 and overwrite the border),
-//   - expands tabs to spaces so runewidth, lipgloss and the terminal agree on
-//     tab width.
+//   - expands tabs to spaces so the semantic map, lipgloss and the terminal
+//     agree on tab width.
 func sanitizeDisplay(text string) string {
 	if !strings.ContainsAny(text, "\r\t") {
 		return text
@@ -342,36 +387,76 @@ func sanitizeDisplay(text string) string {
 	var b strings.Builder
 	b.Grow(len(text))
 	col := 0
-	for _, r := range text {
+	rest := text
+	for len(rest) > 0 {
+		r, size := utf8.DecodeRuneInString(rest)
 		switch r {
 		case '\n':
 			b.WriteRune(r)
+			rest = rest[size:]
 			col = 0
 		case '\t':
 			n := 8 - (col % 8)
 			b.WriteString(strings.Repeat(" ", n))
+			rest = rest[size:]
 			col += n
 		default:
-			b.WriteRune(r)
-			col += runewidth.RuneWidth(r)
+			// Advance by whole grapheme clusters and measure them with the
+			// same width model as everything else here (and as lipgloss).
+			// Per-rune widths would count a ZWJ emoji as its parts and shift
+			// the tab stops, misaligning the semantic map against the render.
+			cluster, w := xansi.FirstGraphemeCluster(rest, xansi.GraphemeWidth)
+			if cluster == "" {
+				// Degenerate input: copy the rune and stop making progress.
+				b.WriteRune(r)
+				return b.String()
+			}
+			b.WriteString(cluster)
+			rest = rest[len(cluster):]
+			col += w
 		}
 	}
 	return b.String()
 }
 
 func buildVisualRows(text []rune, cellWidth int) []charSpan {
+	if len(text) == 0 {
+		return nil
+	}
+	// Convert once. Slicing text[pos:] per cluster and calling string() on it
+	// copies the whole remaining suffix, making a long single line quadratic —
+	// and a one-line OCR result thousands of cells long is the normal case.
+	s := string(text)
+	// UTF-8 byte offset -> rune index, only when the text is not pure ASCII.
+	// For ASCII (the common case) byteOffset == runeIndex and the map stays nil.
+	var byteToRune []int
+	if len(s) != len(text) {
+		byteToRune = make([]int, len(s)+1)
+		ri := 0
+		for bi := range s {
+			byteToRune[bi] = ri
+			ri++
+		}
+		byteToRune[len(s)] = len(text)
+	}
+	runeAt := func(byteOff int) int {
+		if byteToRune == nil {
+			return byteOff
+		}
+		return byteToRune[byteOff]
+	}
+
+	runes := len(text)
 	var rows []charSpan
-	pos := 0
+	pos := 0 // byte offset
 	cell := 0
-	lineStart := 0
+	lineStart := 0 // rune index
 
-	for pos < len(text) {
-		r := text[pos]
-
-		if r == '\n' {
-			rows = append(rows, charSpan{lineStart, pos})
+	for pos < len(s) {
+		if s[pos] == '\n' {
+			rows = append(rows, charSpan{lineStart, runeAt(pos)})
 			pos++
-			lineStart = pos
+			lineStart = runeAt(pos)
 			cell = 0
 			continue
 		}
@@ -379,37 +464,33 @@ func buildVisualRows(text []rune, cellWidth int) []charSpan {
 		// Advance by whole grapheme clusters, not runes. Splitting inside a
 		// cluster (for example a regional-indicator flag) changes its measured
 		// width and would let lipgloss wrap a row the semantic map thought fit.
-		n, w := firstGraphemeWidth(text[pos:])
+		n, w := firstGraphemeWidth(s[pos:])
 		if n < 1 {
 			n = 1
 		}
+		end := pos + n
+		if end > len(s) {
+			end = len(s)
+		}
 
-		if cell+w > cellWidth && lineStart < pos {
-			rows = append(rows, charSpan{lineStart, pos})
-			lineStart = pos
+		if cell+w > cellWidth && lineStart < runeAt(pos) {
+			rows = append(rows, charSpan{lineStart, runeAt(pos)})
+			lineStart = runeAt(pos)
 			cell = 0
 		}
 
 		cell += w
-		pos += n
+		pos = end
 	}
 
-	if lineStart < len(text) {
-		rows = append(rows, charSpan{lineStart, len(text)})
-	} else if len(text) > 0 && text[len(text)-1] == '\n' {
+	if lineStart < runes {
+		rows = append(rows, charSpan{lineStart, runes})
+	} else if runes > 0 && text[runes-1] == '\n' {
 		// A trailing newline denotes a final empty line; emit it so the
 		// semantic map, the renderer and extraction agree on the row count.
-		rows = append(rows, charSpan{len(text), len(text)})
+		rows = append(rows, charSpan{runes, runes})
 	}
 	return rows
-}
-
-func runeWidth(text []rune) int {
-	w := 0
-	for _, r := range text {
-		w += runewidth.RuneWidth(r)
-	}
-	return w
 }
 
 // clipboardWrite writes text to the system clipboard and reports whether the
@@ -507,17 +588,21 @@ func (m Model) renderRecordHighlighted(record core.TranslationRecord, viewportWi
 	// the outer edge of the card.
 	topBorder := m.renderTopBorderLine(record, viewportWidth)
 
+	// Body lines are addressed by position within the record, not by their
+	// text: buildSemanticMap appends source first and then (at most) one of
+	// error/translation, so the ordinal is authoritative. Matching on text
+	// would confuse a record whose translation equals its source.
 	var parts []string
 
 	srcContent := sanitizeDisplay(record.Source)
-	parts = append(parts, m.renderRecordLine(recordIndex, srcContent, th.Source))
+	parts = append(parts, m.renderRecordLineAt(recordIndex, 0, srcContent, th.Source))
 
 	if record.Error != "" {
 		errContent := sanitizeDisplay(fmt.Sprintf("Error: %s", record.Error))
-		parts = append(parts, m.renderRecordLine(recordIndex, errContent, th.Error))
+		parts = append(parts, m.renderRecordLineAt(recordIndex, 1, errContent, th.Error))
 	} else if record.Translation != "" {
 		transContent := sanitizeDisplay(record.Translation)
-		parts = append(parts, m.renderRecordLine(recordIndex, transContent, th.Translation))
+		parts = append(parts, m.renderRecordLineAt(recordIndex, 1, transContent, th.Translation))
 	}
 
 	content := lipgloss.JoinVertical(lipgloss.Left, parts...)
@@ -547,7 +632,12 @@ func (m Model) renderTopBorderLine(record core.TranslationRecord, outerWidth int
 	rightChar := borders.TopRight
 	horizChar := borders.Top
 
-	label := fmt.Sprintf("[%s] → [%s]", record.SourceLang, record.TargetLang)
+	var label string
+	if record.TargetLang == "" && record.SourceLang != "" {
+		label = fmt.Sprintf("[%s]", record.SourceLang)
+	} else {
+		label = fmt.Sprintf("[%s] → [%s]", record.SourceLang, record.TargetLang)
+	}
 	labelWidth := xansi.StringWidth(label)
 
 	// Available space between the corner characters.
@@ -560,8 +650,7 @@ func (m Model) renderTopBorderLine(record core.TranslationRecord, outerWidth int
 		dashCount = 0
 	}
 
-	fg := m.themeOr().Record.GetBorderTopForeground()
-	borderTextStyle := lipgloss.NewStyle().Foreground(fg)
+	borderTextStyle := recordBorderTextStyle(m.themeOr().Record)
 
 	if labelWidth+2 > avail {
 		// Label doesn't fit even with minimum one dash on each side.
@@ -607,8 +696,7 @@ func (m Model) renderBottomBorderLine(record core.TranslationRecord, outerWidth 
 		dashCount = 0
 	}
 
-	fg := m.themeOr().Record.GetBorderTopForeground()
-	borderTextStyle := lipgloss.NewStyle().Foreground(fg)
+	borderTextStyle := recordBorderTextStyle(m.themeOr().Record)
 
 	if label == "" || labelWidth+2 > avail {
 		// No label or label doesn't fit: plain border.
@@ -630,6 +718,19 @@ func (m Model) renderBottomBorderLine(record core.TranslationRecord, outerWidth 
 	return borderTextStyle.Render(borderText)
 }
 
+// recordBorderTextStyle constructs the style for custom top/bottom borders,
+// preserving the record's background when explicitly configured while avoiding
+// emitting any background color in transparent mode.
+func recordBorderTextStyle(recStyle lipgloss.Style) lipgloss.Style {
+	style := lipgloss.NewStyle().Foreground(recStyle.GetBorderTopForeground())
+	if bg := recStyle.GetBackground(); bg != nil {
+		if _, unset := bg.(lipgloss.NoColor); !unset {
+			style = style.Background(bg)
+		}
+	}
+	return style
+}
+
 // modelDisplayName extracts the display name from a model path by taking the
 // last path segment. For example "openai-compatible/Qwen/Qwen2.5-7B-Instruct"
 // becomes "Qwen2.5-7B-Instruct". If the model string is empty, returns "".
@@ -643,19 +744,24 @@ func modelDisplayName(provider, model string) string {
 	return model
 }
 
-// renderRecordLine renders one logical line, split into the visual rows recorded
-// in the semantic map, applying the current selection highlight to each row.
-func (m Model) renderRecordLine(recordIndex int, content string, baseStyle lipgloss.Style) string {
-	lineID := m.findSemanticLineID(recordIndex, content)
-	if lineID < 0 {
+// renderRecordLineAt renders the bodyLine-th logical line of a record, split
+// into the visual rows recorded in the semantic map, applying the current
+// selection highlight to each row.
+//
+// The line and its row range are looked up by position: the semantic map lays
+// records out in a fixed order (source, then error or translation), so the
+// ordinal identifies the line unambiguously. Rendering therefore touches only
+// this line's own rows — rows[line.rowStart:line.rowEnd] — instead of scanning
+// every visual row of every record on each mouse-move frame.
+func (m Model) renderRecordLineAt(recordIndex, bodyLine int, content string, baseStyle lipgloss.Style) string {
+	lineID, ok := m.semanticLineIDAt(recordIndex, bodyLine)
+	if !ok {
 		return baseStyle.Render(content)
 	}
 	line := m.semLines[lineID]
 	var parts []string
-	for vi, row := range m.semRows {
-		if row.LineID != lineID {
-			continue
-		}
+	for vi := line.rowStart; vi < line.rowEnd; vi++ {
+		row := m.semRows[vi]
 		rowRunes := line.text[row.StartChar:row.EndChar]
 		if !row.Selectable || !m.isRowInSelection(vi) {
 			parts = append(parts, baseStyle.Render(string(rowRunes)))
@@ -682,12 +788,23 @@ func (m Model) renderRecordLine(recordIndex int, content string, baseStyle lipgl
 	return strings.Join(parts, "\n")
 }
 
-func (m Model) findSemanticLineID(recordIndex int, content string) int {
-	contentRunes := []rune(content)
-	for i, line := range m.semLines {
-		if line.recordIndex == recordIndex && string(line.text) == string(contentRunes) {
-			return i
-		}
+// semanticLineIDAt returns the semantic line for the bodyLine-th rendered line
+// of a record. buildSemanticMap stores each record's body lines consecutively
+// (semRecordLineStart holds the first one) and records their count, so the
+// lookup is an index computation — no text comparison and no scan.
+func (m Model) semanticLineIDAt(recordIndex, bodyLine int) (int, bool) {
+	if recordIndex < 0 || recordIndex >= len(m.semRecordLineStart) || bodyLine < 0 {
+		return 0, false
 	}
-	return -1
+	first := m.semRecordLineStart[recordIndex]
+	// Body lines run until the next record's start (or the end of the map);
+	// the source line always exists, so the count is at least one.
+	next := len(m.semLines)
+	if recordIndex+1 < len(m.semRecordLineStart) {
+		next = m.semRecordLineStart[recordIndex+1]
+	}
+	if first+bodyLine >= next || first+bodyLine >= len(m.semLines) {
+		return 0, false
+	}
+	return first + bodyLine, true
 }

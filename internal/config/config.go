@@ -3,9 +3,11 @@ package config
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/BurntSushi/toml"
 )
@@ -16,6 +18,7 @@ type OpenAIConfig struct {
 }
 
 type GoogleConfig struct {
+	BaseURL string `toml:"base_url"`
 }
 
 type LibreTranslateConfig struct {
@@ -43,6 +46,7 @@ type ProviderConfig struct {
 	// running server, so client and server must agree on it.
 	Proxy          bool                 `toml:"proxy"`
 	OpenAI         OpenAIConfig         `toml:"openai"`
+	Google         GoogleConfig         `toml:"google"`
 	DeepL          DeepLConfig          `toml:"deepl"`
 	LibreTranslate LibreTranslateConfig `toml:"libretranslate"`
 }
@@ -331,18 +335,16 @@ type Config struct {
 }
 
 func DefaultConfig() Config {
-	return Config{
+	cfg := Config{
 		Provider: ProviderConfig{
-			Type:      "openai-compatible",
-			APIKeyEnv: "OPENAI_API_KEY",
-			Timeout:   30,
+			Type: "openai-compatible",
+			// APIKeyEnv is deliberately not pre-filled here: the environment
+			// variable name depends on the selected provider type, and a
+			// default baked in at this level would survive DecodeFile when the
+			// user selects another type. Normalize fills it per type.
 			// true = Go's environment proxy (HTTP_PROXY/HTTPS_PROXY/NO_PROXY);
 			// direct connection when no proxy variables are set.
 			Proxy: true,
-			OpenAI: OpenAIConfig{
-				BaseURL: "https://api.openai.com/v1",
-				Model:   "gpt-4o-mini",
-			},
 		},
 		Translation: TranslationConfig{
 			SourceLang: "auto",
@@ -350,25 +352,15 @@ func DefaultConfig() Config {
 			// to Chinese. Resolved by the core service before the provider
 			// is called. Any explicit language code passes through unchanged.
 			TargetLang: "auto",
-			// Base translation strategy prompt for LLM providers; the
-			// language sentences and the output constraint are appended
-			// programmatically. See DefaultSystemPrompt.
-			SystemPrompt: DefaultSystemPrompt,
-		},
-		OCR: OCRConfig{
-			Provider:     "baidu",
-			Model:        "general_basic",
-			LanguageType: "CHN_ENG",
-			Timeout:      30,
-			Baidu: BaiduOCRConfig{
-				BaseURL:      "https://aip.baidubce.com",
-				APIKeyEnv:    "BAIDU_OCR_API_KEY",
-				SecretKeyEnv: "BAIDU_OCR_SECRET_KEY",
-			},
 		},
 		KeyBindings: DefaultKeyBindings(),
 		Appearance:  DefaultAppearance(),
 	}
+	// Every remaining default (api_key_env per provider type, timeouts,
+	// base URLs, the system prompt, the socket path) has exactly one source:
+	// Normalize.
+	cfg.Normalize()
+	return cfg
 }
 
 const defaultConfigTemplate = `# trans-tui default configuration
@@ -378,8 +370,11 @@ const defaultConfigTemplate = `# trans-tui default configuration
 # Provider type: "openai-compatible", "google", "deepl", or "libretranslate"
 type = "openai-compatible"
 
-# Name of the environment variable containing the API key
-api_key_env = "OPENAI_API_KEY"
+# Name of the environment variable containing the API key.
+# Left commented so the value follows provider.type: a concrete
+# OPENAI_API_KEY here would be inherited verbatim after switching type, and
+# the OpenAI key would be sent to Google or DeepL.
+# api_key_env = "OPENAI_API_KEY"
 
 # Request timeout in seconds
 timeout = 30
@@ -392,12 +387,23 @@ timeout = 30
 # a direct connection either way.
 proxy = true
 
+# api_key_env defaults per provider type when omitted:
+#   openai-compatible → OPENAI_API_KEY
+#   google            → GOOGLE_TRANSLATE_API_KEY
+#   deepl             → DEEPL_API_KEY
+#   libretranslate    → unset (optional)
+
 [provider.openai]
 base_url = "https://api.openai.com/v1"
 model = "gpt-4o-mini"
 
+# [provider.google]
+# base_url = "https://translation.googleapis.com/language/translate/v2"
+
 # [provider.deepl]
-# base_url = "https://api-free.deepl.com/v2"
+# The provider appends "/v2/translate" to this URL, so base_url must NOT
+# include "/v2". Free plan: api-free.deepl.com — Pro: api.deepl.com
+# base_url = "https://api-free.deepl.com"
 
 # [provider.libretranslate]
 # base_url = "http://localhost:5000"
@@ -568,9 +574,13 @@ func ensureDefaultConfig(path string) error {
 
 func Load(path string) (Config, error) {
 	cfg := DefaultConfig()
+	var md toml.MetaData
+
 	if path != "" {
 		// Explicit -c/--config: file must exist.
-		if _, err := toml.DecodeFile(path, &cfg); err != nil {
+		var err error
+		md, err = toml.DecodeFile(path, &cfg)
+		if err != nil {
 			return Config{}, err
 		}
 	} else {
@@ -581,34 +591,299 @@ func Load(path string) (Config, error) {
 				// Creation failed (e.g. permission denied). Not fatal —
 				// fall through to DecodeFile which handles missing file.
 			}
-			if _, err := toml.DecodeFile(dp, &cfg); err != nil && !os.IsNotExist(err) {
+			var err error
+			md, err = toml.DecodeFile(dp, &cfg)
+			if err != nil && !os.IsNotExist(err) {
 				return Config{}, err
 			}
 		}
 	}
-	if cfg.SocketPath == "" {
-		cfg.SocketPath = defaultSocketPath()
+
+	if err := rejectUnknownKeys(md); err != nil {
+		return Config{}, err
 	}
-	// An explicitly empty system_prompt means "unconfigured", exactly like an
-	// omitted one: normalizing here keeps behaviour and the config
-	// fingerprint identical for both cases.
-	if cfg.Translation.SystemPrompt == "" {
-		cfg.Translation.SystemPrompt = DefaultSystemPrompt
-	}
+	resetProviderDefaultsForReplacedType(&cfg, md)
+	clearInheritedLibreTranslateKeyOnExplicitEmpty(&cfg, md)
+	cfg.Normalize()
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil
 }
 
+// resetProviderDefaultsForReplacedType undoes the one default that decoding
+// alone cannot get right.
+//
+// Load starts from DefaultConfig (fully normalized, so provider.api_key_env
+// is OPENAI_API_KEY). toml.DecodeFile only overwrites keys the file actually
+// contains. A file that says only type = "google" therefore keeps
+// OPENAI_API_KEY, and Normalize sees a non-empty value it must respect — the
+// exact bug that made google/deepl default variable names unreachable.
+//
+// The fix is to drop the carried-over value when the file selected a
+// different provider type without naming its own variable; Normalize then
+// applies that type's default. An api_key_env the file does define is never
+// touched, whatever its value.
+func resetProviderDefaultsForReplacedType(cfg *Config, md toml.MetaData) {
+	if cfg.Provider.Type == "openai-compatible" {
+		// The default already belongs to this type; nothing was replaced.
+		return
+	}
+	if !definesKey(md, "provider", "api_key_env") {
+		cfg.Provider.APIKeyEnv = ""
+	}
+}
+
+// clearInheritedLibreTranslateKeyOnExplicitEmpty honours an explicit empty
+// api_key_env in [provider.libretranslate].
+//
+// Normalize inherits the top-level api_key_env into the LibreTranslate
+// sub-section when the sub-section leaves it empty, because a self-hosted
+// instance usually has no key of its own. That rule cannot distinguish
+// "omitted" from "explicitly set to the empty string", and the latter is how
+// a user says "this instance needs no key". Without this step the inherited
+// top-level name would win and a key meant for another provider would be sent
+// to a keyless instance.
+//
+// Only Load can see the difference (through the decoded metadata), so it
+// neutralizes the top-level value before Normalize runs; Normalize itself
+// stays the single place that fills defaults.
+func clearInheritedLibreTranslateKeyOnExplicitEmpty(cfg *Config, md toml.MetaData) {
+	if cfg.Provider.Type != "libretranslate" {
+		return
+	}
+	if !definesKey(md, "provider", "libretranslate", "api_key_env") {
+		return
+	}
+	if cfg.Provider.LibreTranslate.APIKeyEnv == "" {
+		cfg.Provider.APIKeyEnv = ""
+	}
+}
+
+// definesKey reports whether the file declared the given key path, matching
+// each segment case-insensitively the way the decoder matches struct fields.
+// toml.MetaData.IsDefined is a case-sensitive map lookup, so a file that
+// spells a key API_KEY_ENV sets the field while IsDefined reports false.
+func definesKey(md toml.MetaData, path ...string) bool {
+	for _, key := range md.Keys() {
+		if len(key) != len(path) {
+			continue
+		}
+		match := true
+		for i := range path {
+			if !strings.EqualFold(key[i], path[i]) {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
+// rejectUnknownKeys turns silently ignored TOML into a load error. Without
+// this, a typo like transparent_bg = true or [keybinding] falls back to the
+// defaults with no diagnostic at all, which is very hard to debug. The error
+// names every undecoded key, in the stable order the parser reports them.
+func rejectUnknownKeys(md toml.MetaData) error {
+	keys := md.Undecoded()
+	if len(keys) == 0 {
+		return nil
+	}
+	names := make([]string, len(keys))
+	for i, k := range keys {
+		names[i] = k.String()
+	}
+	return fmt.Errorf("unknown configuration key(s): %s", strings.Join(names, ", "))
+}
+
+// Default API key environment variable names per provider type. These used to
+// be scattered as fallbacks in the runtime and the provider constructors;
+// Normalize is now their only source, so a loaded config and a config built
+// in code resolve the same values.
+const (
+	DefaultOpenAIAPIKeyEnv       = "OPENAI_API_KEY"
+	DefaultGoogleAPIKeyEnv       = "GOOGLE_TRANSLATE_API_KEY"
+	DefaultDeepLAPIKeyEnv        = "DEEPL_API_KEY"
+	DefaultLibreTranslateBaseURL = "http://localhost:5000"
+	DefaultOpenAIBaseURL         = "https://api.openai.com/v1"
+	DefaultOpenAIModel           = "gpt-4o-mini"
+	DefaultGoogleBaseURL         = "https://translation.googleapis.com/language/translate/v2"
+	DefaultDeepLBaseURL          = "https://api-free.deepl.com"
+	DefaultBaiduOCRBaseURL       = "https://aip.baidubce.com"
+	DefaultBaiduOCRAPIKeyEnv     = "BAIDU_OCR_API_KEY"
+	DefaultBaiduOCRSecretKeyEnv  = "BAIDU_OCR_SECRET_KEY"
+	defaultProviderTimeout       = 30
+	defaultOCRProvider           = "baidu"
+	defaultOCRModel              = "general_basic"
+	defaultOCRLanguageType       = "CHN_ENG"
+)
+
+// Normalize resolves every "unset means default" field to its concrete value
+// in one place. It is idempotent and safe to call on a Config that was built
+// in code rather than decoded from TOML, which is what makes Load, the
+// runtime and Fingerprint agree on defaults.
+//
+// What it does NOT do: pick a provider type. Type is identity, and silently
+// substituting one would hide a misconfiguration; Validate rejects an empty
+// or unknown type instead.
+func (c *Config) Normalize() {
+	c.normalizeProvider()
+	c.normalizeTranslation()
+	c.normalizeOCR()
+
+	if c.SocketPath == "" {
+		c.SocketPath = defaultSocketPath()
+	}
+}
+
+// normalizeProvider fills the default that belongs to the selected provider
+// type. The api_key_env fallback is keyed on Type: a config that only says
+// type = "google" must read GOOGLE_TRANSLATE_API_KEY, never OPENAI_API_KEY.
+func (c *Config) normalizeProvider() {
+	p := &c.Provider
+	if p.Timeout == 0 {
+		p.Timeout = defaultProviderTimeout
+	}
+
+	switch p.Type {
+	case "openai-compatible":
+		if p.APIKeyEnv == "" {
+			p.APIKeyEnv = DefaultOpenAIAPIKeyEnv
+		}
+		if p.OpenAI.BaseURL == "" {
+			p.OpenAI.BaseURL = DefaultOpenAIBaseURL
+		}
+		if p.OpenAI.Model == "" {
+			p.OpenAI.Model = DefaultOpenAIModel
+		}
+	case "google":
+		if p.APIKeyEnv == "" {
+			p.APIKeyEnv = DefaultGoogleAPIKeyEnv
+		}
+		if p.Google.BaseURL == "" {
+			p.Google.BaseURL = DefaultGoogleBaseURL
+		}
+	case "deepl":
+		if p.APIKeyEnv == "" {
+			p.APIKeyEnv = DefaultDeepLAPIKeyEnv
+		}
+		if p.DeepL.BaseURL == "" {
+			p.DeepL.BaseURL = DefaultDeepLBaseURL
+		}
+	case "libretranslate":
+		// LibreTranslate's key is optional (self-hosted instances often run
+		// without one), and its own section wins over the top-level field so
+		// a config can keep the provider-wide setting for other types. Load
+		// additionally clears the top-level value when the sub-section set an
+		// explicit empty string ("send no key"), which this function cannot
+		// distinguish from an omitted key.
+		if p.LibreTranslate.APIKeyEnv == "" && p.APIKeyEnv != "" {
+			p.LibreTranslate.APIKeyEnv = p.APIKeyEnv
+		}
+		if p.LibreTranslate.BaseURL == "" {
+			p.LibreTranslate.BaseURL = DefaultLibreTranslateBaseURL
+		}
+	}
+}
+
+// normalizeTranslation treats an explicitly empty system_prompt exactly like
+// an omitted one, so behaviour and fingerprints stay identical for both.
+func (c *Config) normalizeTranslation() {
+	if c.Translation.SystemPrompt == "" {
+		c.Translation.SystemPrompt = DefaultSystemPrompt
+	}
+}
+
+func (c *Config) normalizeOCR() {
+	o := &c.OCR
+	if o.Timeout == 0 {
+		o.Timeout = defaultProviderTimeout
+	}
+	if o.Provider == "" {
+		o.Provider = defaultOCRProvider
+	}
+	if o.Model == "" {
+		o.Model = defaultOCRModel
+	}
+	if o.LanguageType == "" {
+		o.LanguageType = defaultOCRLanguageType
+	}
+	if o.Baidu.BaseURL == "" {
+		o.Baidu.BaseURL = DefaultBaiduOCRBaseURL
+	}
+	if o.Baidu.APIKeyEnv == "" {
+		o.Baidu.APIKeyEnv = DefaultBaiduOCRAPIKeyEnv
+	}
+	if o.Baidu.SecretKeyEnv == "" {
+		o.Baidu.SecretKeyEnv = DefaultBaiduOCRSecretKeyEnv
+	}
+}
+
+// Valid provider and OCR provider types. Kept as explicit lists so Validate
+// and the runtime's provider switch cannot drift apart silently.
+var (
+	validProviderTypes    = []string{"openai-compatible", "google", "deepl", "libretranslate"}
+	validOCRProviderTypes = []string{"baidu"}
+)
+
 func (c Config) Validate() error {
 	if c.Provider.Type == "" {
 		return fmt.Errorf("provider type is required")
+	}
+	if !contains(validProviderTypes, c.Provider.Type) {
+		return fmt.Errorf("unknown provider type %q (supported: %s)",
+			c.Provider.Type, strings.Join(validProviderTypes, ", "))
+	}
+	if !contains(validOCRProviderTypes, c.OCR.Provider) {
+		return fmt.Errorf("unknown ocr provider %q (supported: %s)",
+			c.OCR.Provider, strings.Join(validOCRProviderTypes, ", "))
+	}
+	if c.Provider.Timeout < 0 {
+		return fmt.Errorf("provider.timeout must not be negative (got %d)", c.Provider.Timeout)
+	}
+	if c.OCR.Timeout < 0 {
+		return fmt.Errorf("ocr.timeout must not be negative (got %d)", c.OCR.Timeout)
+	}
+	for _, a := range []struct {
+		name        string
+		left, right int
+	}{
+		{"header", c.Appearance.Header.PaddingLeft, c.Appearance.Header.PaddingRight},
+		{"status_bar", c.Appearance.StatusBar.PaddingLeft, c.Appearance.StatusBar.PaddingRight},
+	} {
+		if a.left < 0 || a.right < 0 {
+			return fmt.Errorf("appearance.%s padding must not be negative (got left=%d right=%d)",
+				a.name, a.left, a.right)
+		}
+	}
+	// An explicitly empty language is not "auto" — ResolveTargetLang only
+	// special-cases "auto", and the providers do not agree on what "" means
+	// (openai-compatible silently omits the sentence; google and deepl send
+	// an empty target to the API and the request fails there with the
+	// provider's own message). Reject it at load time with a name the user
+	// can find in their config file.
+	if c.Translation.SourceLang == "" {
+		return fmt.Errorf("translation.source_lang must not be empty (use \"auto\" or a language code)")
+	}
+	if c.Translation.TargetLang == "" {
+		return fmt.Errorf("translation.target_lang must not be empty (use \"auto\" or a language code)")
 	}
 	if err := c.KeyBindings.Validate(); err != nil {
 		return err
 	}
 	return nil
+}
+
+func contains(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
 }
 
 // DefaultKeyBindings returns the program's hardcoded default key bindings.
@@ -640,6 +915,14 @@ func (kb KeyBindingsConfig) Validate() error {
 		if len(*a.keys) == 0 {
 			return fmt.Errorf("keybindings.%s must not be empty", a.name)
 		}
+		// A whitespace-only key is not a Bubble Tea key name: it would pass
+		// the length check but can never match a key press, silently
+		// disabling the action.
+		for _, k := range *a.keys {
+			if strings.TrimSpace(k) == "" {
+				return fmt.Errorf("keybindings.%s contains a blank key", a.name)
+			}
+		}
 	}
 	return nil
 }
@@ -664,16 +947,25 @@ func (c Config) ResolveKeyBindings() KeyBindingsConfig {
 	return ResolveKeyBindings(c.KeyBindings)
 }
 
+// fingerprintInput is the hashed view of a Config: the provider identity that
+// the running server actually uses, plus the settings that change how a client
+// renders. It is serialized as JSON — the previous fmt.Sprintf("%+v") ignored
+// the struct tags and produced a positional dump that changed whenever a field
+// was added, which is not a contract worth pinning.
 type fingerprintInput struct {
-	Type                    string `json:"type"`
-	APIKeyEnv               string `json:"api_key_env"`
-	Timeout                 int    `json:"timeout"`
-	Proxy                   bool   `json:"proxy"`
-	OpenAIBaseURL           string `json:"openai_base_url,omitempty"`
-	OpenAIModel             string `json:"openai_model,omitempty"`
-	DeepLBaseURL            string `json:"deepl_base_url,omitempty"`
-	LibreTranslateBaseURL   string `json:"libretranslate_base_url,omitempty"`
-	LibreTranslateAPIKeyEnv string `json:"libretranslate_api_key_env,omitempty"`
+	Type    string `json:"type"`
+	Timeout int    `json:"timeout"`
+	Proxy   bool   `json:"proxy"`
+	// APIKeyEnv is included per active provider only (below), because that is
+	// where the variable name actually lives for each type.
+	APIKeyEnv string `json:"api_key_env,omitempty"`
+	// Exactly one provider block is populated, selected by Type. Fields of
+	// providers that are not in use never reach the hash: editing an unused
+	// [provider.openai] model must not invalidate a running deepl server.
+	OpenAI         *OpenAIConfig         `json:"openai,omitempty"`
+	Google         *GoogleConfig         `json:"google,omitempty"`
+	DeepL          *DeepLConfig          `json:"deepl,omitempty"`
+	LibreTranslate *LibreTranslateConfig `json:"libretranslate,omitempty"`
 	// Appearance and keybindings are part of the fingerprint: a client whose
 	// TUI would render or bind keys differently from the running server must
 	// not attach to it. The translation system prompt is part of it too: it
@@ -683,32 +975,64 @@ type fingerprintInput struct {
 	// every request, not provider identity.
 	Appearance  AppearanceConfig  `json:"appearance"`
 	KeyBindings KeyBindingsConfig `json:"keybindings"`
-	// TranslationSystemPrompt is the resolved translation.system_prompt
-	// (empty → DefaultSystemPrompt happens at Load, so omitted and
-	// explicit-default configs hash identically).
+	// TranslationSystemPrompt is the resolved translation.system_prompt.
 	TranslationSystemPrompt string `json:"translation_system_prompt"`
 }
 
+// Fingerprint identifies the configuration a server was started with, so a
+// client can refuse to attach to a server that would behave differently.
+//
+// Two invariants make it trustworthy:
+//
+//   - Omitted and explicitly-default fields hash the same, because Normalize
+//     resolves both to the same value before anything is hashed.
+//   - Only the active provider's block participates, so a config change that
+//     cannot affect the running process does not invalidate it.
+//
+// Fingerprint works on a copy: it never mutates the receiver.
 func (c Config) Fingerprint() string {
+	c.Normalize()
+
 	input := fingerprintInput{
-		Type:      c.Provider.Type,
-		APIKeyEnv: c.Provider.APIKeyEnv,
-		Timeout:   c.Provider.Timeout,
+		Type:    c.Provider.Type,
+		Timeout: c.Provider.Timeout,
 		// Proxy is deliberately part of the fingerprint: proxy=true and
 		// proxy=false leave the process through different network egresses,
 		// so a client and server disagreeing on it must not share a socket.
 		Proxy:                   c.Provider.Proxy,
-		OpenAIBaseURL:           c.Provider.OpenAI.BaseURL,
-		OpenAIModel:             c.Provider.OpenAI.Model,
-		DeepLBaseURL:            c.Provider.DeepL.BaseURL,
-		LibreTranslateBaseURL:   c.Provider.LibreTranslate.BaseURL,
-		LibreTranslateAPIKeyEnv: c.Provider.LibreTranslate.APIKeyEnv,
 		Appearance:              c.Appearance,
 		KeyBindings:             c.KeyBindings,
 		TranslationSystemPrompt: c.Translation.SystemPrompt,
 	}
 
-	h := sha256.Sum256([]byte(fmt.Sprintf("%+v", input)))
+	switch c.Provider.Type {
+	case "openai-compatible":
+		input.APIKeyEnv = c.Provider.APIKeyEnv
+		block := c.Provider.OpenAI
+		input.OpenAI = &block
+	case "google":
+		input.APIKeyEnv = c.Provider.APIKeyEnv
+		block := c.Provider.Google
+		input.Google = &block
+	case "deepl":
+		input.APIKeyEnv = c.Provider.APIKeyEnv
+		block := c.Provider.DeepL
+		input.DeepL = &block
+	case "libretranslate":
+		// LibreTranslate reads its key variable from its own section (the
+		// one Normalize resolved), not the top-level field.
+		block := c.Provider.LibreTranslate
+		input.LibreTranslate = &block
+	}
+
+	data, err := json.Marshal(input)
+	if err != nil {
+		// Every field is a plain string/bool/int/slice: marshalling cannot
+		// fail. Fall back to the type name rather than panicking in a server
+		// process.
+		data = []byte(c.Provider.Type)
+	}
+	h := sha256.Sum256(data)
 	return hex.EncodeToString(h[:])
 }
 

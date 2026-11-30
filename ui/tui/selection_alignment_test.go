@@ -203,3 +203,39 @@ func TestBuildVisualRows_TrailingNewline(t *testing.T) {
 		t.Errorf("row 1 should be empty, got [%d,%d)", rows[1].StartChar, rows[1].EndChar)
 	}
 }
+
+func TestEmptySourceSemanticRowAlignment(t *testing.T) {
+	records := []core.TranslationRecord{
+		{SourceLang: "OCR", Source: ""},
+		{SourceLang: "en", TargetLang: "ja", Source: "Second", Translation: "二番目"},
+	}
+	model := Model{
+		viewport: viewportForTest(60, 20),
+		Records:  records,
+	}
+	model.buildSemanticMap(model.Records, 60)
+
+	rendered := model.renderRecordsWithHighlight()
+	renderedLines := strings.Split(rendered, "\n")
+	if len(renderedLines) != len(model.semRows) {
+		t.Fatalf("rendered rows (%d) != semRows (%d):\n%s", len(renderedLines), len(model.semRows), rendered)
+	}
+
+	// Verify the second record's source row in semRows matches the rendered line.
+	found := false
+	for vi, row := range model.semRows {
+		if !row.Selectable {
+			continue
+		}
+		line := model.semLines[row.LineID]
+		if string(line.text[row.StartChar:row.EndChar]) == "Second" {
+			found = true
+			if !strings.Contains(renderedLines[vi], "Second") {
+				t.Errorf("semRows[%d] points to %q, expected \"Second\"", vi, renderedLines[vi])
+			}
+		}
+	}
+	if !found {
+		t.Fatal("second record source row not found in semRows")
+	}
+}

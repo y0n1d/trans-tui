@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -34,26 +35,32 @@ Configuration:
   API keys are provided via environment variables (names configurable).
 `
 
-func main() {
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
+type cliOptions struct {
+	showHelp bool
+	cfgPath  string
+	input    string
+}
 
-	cfgPath := ""
+var (
+	errMissingConfigArg = errors.New("-c requires an argument")
+	errWrongArgCount    = errors.New("exactly one argument required (image file path or -)")
+)
+
+func parseArgs(args []string) (cliOptions, error) {
+	var opts cliOptions
 	var positional []string
 
-	args := os.Args[1:]
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "-h", "--help":
-			fmt.Print(usage)
-			os.Exit(0)
+			opts.showHelp = true
+			return opts, nil
 		case "-c", "--config":
 			if i+1 < len(args) {
-				cfgPath = args[i+1]
+				opts.cfgPath = args[i+1]
 				i++
 			} else {
-				fmt.Fprint(os.Stderr, "Error: -c requires an argument\n")
-				os.Exit(1)
+				return cliOptions{}, errMissingConfigArg
 			}
 		default:
 			positional = append(positional, args[i])
@@ -61,18 +68,33 @@ func main() {
 	}
 
 	if len(positional) != 1 {
-		fmt.Fprint(os.Stderr, "Error: exactly one argument required (image file path or -)\n")
-		fmt.Fprint(os.Stderr, usage)
-		os.Exit(1)
+		return cliOptions{}, errWrongArgCount
 	}
 
-	arg := positional[0]
+	opts.input = positional[0]
+	return opts, nil
+}
+
+func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	opts, err := parseArgs(args)
+	if err != nil {
+		fmt.Fprintf(stderr, "Error: %v\n", err)
+		if errors.Is(err, errWrongArgCount) {
+			fmt.Fprint(stderr, usage)
+		}
+		return 1
+	}
+
+	if opts.showHelp {
+		fmt.Fprint(stdout, usage)
+		return 0
+	}
 
 	// Load config.
-	cfg, err := config.Load(cfgPath)
+	cfg, err := config.Load(opts.cfgPath)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error loading config: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "Error loading config: %v\n", err)
+		return 1
 	}
 
 	// Convert config.OCR to ocr.Config.
@@ -91,33 +113,41 @@ func main() {
 	// Create OCR provider.
 	provider, err := ocr.NewProvider(ocrCfg)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "Error: %v\n", err)
+		return 1
 	}
 
 	// Read image data.
 	var imageData []byte
-	if arg == "-" {
-		imageData, err = io.ReadAll(os.Stdin)
+	if opts.input == "-" {
+		imageData, err = io.ReadAll(stdin)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error: failed to read from stdin: %v\n", err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "Error: failed to read from stdin: %v\n", err)
+			return 1
 		}
 	} else {
-		imageData, err = os.ReadFile(arg)
+		imageData, err = os.ReadFile(opts.input)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error: failed to read file: %v\n", err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "Error: failed to read file: %v\n", err)
+			return 1
 		}
 	}
 
 	// Perform OCR.
 	text, err := provider.Recognize(ctx, imageData)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: OCR failed: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "Error: OCR failed: %v\n", err)
+		return 1
 	}
 
 	// Output recognized text to stdout.
-	fmt.Println(text)
+	fmt.Fprintln(stdout, text)
+	return 0
+}
+
+func main() {
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+
+	os.Exit(run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }

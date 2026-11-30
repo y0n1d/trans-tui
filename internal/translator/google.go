@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -95,7 +95,7 @@ func (p *GoogleProvider) Translate(ctx context.Context, req TranslationRequest) 
 	apiURL := p.baseURL + "?" + params.Encode()
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, bytes.NewReader(bodyBytes))
 	if err != nil {
-		return TranslationResult{}, fmt.Errorf("failed to create request: %w", err)
+		return TranslationResult{}, fmt.Errorf("failed to create request: %w", sanitizeURLError(err))
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 
@@ -104,11 +104,11 @@ func (p *GoogleProvider) Translate(ctx context.Context, req TranslationRequest) 
 		if ctx.Err() != nil {
 			return TranslationResult{}, ctx.Err()
 		}
-		return TranslationResult{}, fmt.Errorf("request failed: %w", err)
+		return TranslationResult{}, fmt.Errorf("request failed: %w", sanitizeURLError(err))
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := readBody(resp.Body)
 	if err != nil {
 		return TranslationResult{}, fmt.Errorf("failed to read response body: %w", err)
 	}
@@ -118,7 +118,7 @@ func (p *GoogleProvider) Translate(ctx context.Context, req TranslationRequest) 
 		if json.Unmarshal(respBody, &errResp) == nil && errResp.Error.Message != "" {
 			return TranslationResult{}, fmt.Errorf("Google API error (%d): %s", resp.StatusCode, errResp.Error.Message)
 		}
-		return TranslationResult{}, fmt.Errorf("Google API returned status %d: %s", resp.StatusCode, string(respBody))
+		return TranslationResult{}, fmt.Errorf("Google API returned status %d: %s", resp.StatusCode, errorSnippet(respBody))
 	}
 
 	var googleResp googleResponse
@@ -139,4 +139,35 @@ func (p *GoogleProvider) Translate(ctx context.Context, req TranslationRequest) 
 		Translation: translated,
 		Provider:    "google",
 	}, nil
+}
+
+// sanitizeURLError strips the "key" query parameter from *url.Error URLs while
+// preserving Op and Err so errors.Unwrap/Is/As keep working without leaking secrets.
+func sanitizeURLError(err error) error {
+	var ue *url.Error
+	if !errors.As(err, &ue) {
+		return err
+	}
+	return &url.Error{
+		Op:  ue.Op,
+		URL: redactURLKey(ue.URL),
+		Err: ue.Err,
+	}
+}
+
+func redactURLKey(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		if idx := strings.IndexByte(rawURL, '?'); idx != -1 {
+			return rawURL[:idx]
+		}
+		return rawURL
+	}
+	q := u.Query()
+	if !q.Has("key") {
+		return rawURL
+	}
+	q.Del("key")
+	u.RawQuery = q.Encode()
+	return u.String()
 }

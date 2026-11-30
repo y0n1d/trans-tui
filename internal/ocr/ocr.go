@@ -3,7 +3,42 @@ package ocr
 import (
 	"context"
 	"fmt"
+	"io"
 )
+
+// Response-size bounds shared by the OCR providers.
+const (
+	// maxResponseBody caps how much of an OCR response is read. OCR payloads
+	// are text; a multi-megabyte body means an error page or a misbehaving
+	// peer, and reading it unbounded lets one call exhaust memory.
+	maxResponseBody = 1 << 20 // 1 MiB
+	// maxErrorSnippet caps the raw body quoted in an error message, which is
+	// surfaced in the CLI and the TUI error panel.
+	maxErrorSnippet = 512
+)
+
+// readBody reads at most maxResponseBody bytes, returning an error instead of
+// a silently truncated body so that a cut-off payload is never parsed as
+// complete JSON.
+func readBody(r io.Reader) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, maxResponseBody+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxResponseBody {
+		return nil, fmt.Errorf("response body exceeds %d bytes", maxResponseBody)
+	}
+	return data, nil
+}
+
+// errorSnippet renders a response body for an error message, capped so a
+// large HTML error page cannot flood the display.
+func errorSnippet(body []byte) string {
+	if len(body) > maxErrorSnippet {
+		body = body[:maxErrorSnippet]
+	}
+	return string(body)
+}
 
 // OCRProvider is the contract for all OCR providers.
 // Implementations must not depend on TUI or UI frameworks.
