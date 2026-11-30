@@ -176,8 +176,8 @@ func TestInputMouseSelectionCopiesThroughProjectClipboard(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("Ctrl+Shift+C did not return project clipboard command")
 	}
-	if msg := cmd(); msg != nil {
-		t.Fatalf("clipboard command returned unexpected message %T", msg)
+	if msg := cmd(); msg != (clipboardCopiedMsg{}) {
+		t.Fatalf("clipboard command returned unexpected message %#v, want clipboardCopiedMsg{}", msg)
 	}
 	if got := clipboard.writes; len(got) != 1 || got[0] != "hello" {
 		t.Fatalf("clipboard writes = %q, want [hello]", got)

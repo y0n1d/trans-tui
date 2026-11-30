@@ -92,6 +92,7 @@ type KeyBindingsConfig struct {
 	GotoBottom     []string `toml:"goto_bottom"`
 	PreviousRecord []string `toml:"previous_record"`
 	NextRecord     []string `toml:"next_record"`
+	CopyRecord     []string `toml:"copy_record"`
 	Retry          []string `toml:"retry"`
 	DismissError   []string `toml:"dismiss_error"`
 	CancelInput    []string `toml:"cancel_input"`
@@ -121,6 +122,7 @@ func (kb *KeyBindingsConfig) actions() []keyBindingAction {
 		{"goto_bottom", &kb.GotoBottom},
 		{"previous_record", &kb.PreviousRecord},
 		{"next_record", &kb.NextRecord},
+		{"copy_record", &kb.CopyRecord},
 		{"retry", &kb.Retry},
 		{"dismiss_error", &kb.DismissError},
 		{"cancel_input", &kb.CancelInput},
@@ -173,6 +175,7 @@ type AppearanceConfig struct {
 	Loading     LoadingAppearance     `toml:"loading"`
 	Input       InputAppearance       `toml:"input"`
 	Selection   SelectionAppearance   `toml:"selection"`
+	CopyNotice  CopyNoticeAppearance  `toml:"copy_notice"`
 }
 
 type HeaderAppearance struct {
@@ -200,8 +203,10 @@ type StatusBarAppearance struct {
 }
 
 type RecordAppearance struct {
-	BorderForeground string `toml:"border_foreground"`
-	Background       string `toml:"background"`
+	BorderForeground       string `toml:"border_foreground"`
+	Background             string `toml:"background"`
+	ActiveBorderForeground string `toml:"active_border_foreground"`
+	ActiveBackground       string `toml:"active_background"`
 }
 
 type SourceAppearance struct {
@@ -242,6 +247,15 @@ type SelectionAppearance struct {
 	Foreground string `toml:"foreground"`
 }
 
+type CopyNoticeAppearance struct {
+	Enabled    bool   `toml:"enabled"`
+	Text       string `toml:"text"`
+	DurationMs int    `toml:"duration_ms"`
+	Foreground string `toml:"foreground"`
+	Background string `toml:"background"`
+	Bold       bool   `toml:"bold"`
+}
+
 // DefaultAppearance returns the appearance defaults. They reproduce the
 // hard-coded styles of the original TUI exactly, so omitting [appearance]
 // changes nothing about the rendered output.
@@ -274,8 +288,10 @@ func DefaultAppearance() AppearanceConfig {
 			PaddingRight:       1,
 		},
 		Record: RecordAppearance{
-			BorderForeground: "62",
-			Background:       "",
+			BorderForeground:       "62",
+			Background:             "",
+			ActiveBorderForeground: "86",
+			ActiveBackground:       "",
 		},
 		Source: SourceAppearance{
 			Foreground: "241",
@@ -308,6 +324,27 @@ func DefaultAppearance() AppearanceConfig {
 			Background: "240",
 			Foreground: "15",
 		},
+		CopyNotice: CopyNoticeAppearance{
+			Enabled:    true,
+			Text:       "Copied",
+			DurationMs: 1500,
+			Foreground: "86",
+			Background: "",
+			Bold:       true,
+		},
+	}
+}
+
+// NavigationConfig controls how record-level navigation (h/l) interacts
+// with manual viewport scrolling.
+type NavigationConfig struct {
+	FollowViewport bool `toml:"follow_viewport"`
+}
+
+// DefaultNavigation returns the default navigation settings.
+func DefaultNavigation() NavigationConfig {
+	return NavigationConfig{
+		FollowViewport: true,
 	}
 }
 
@@ -329,6 +366,7 @@ type Config struct {
 	Provider    ProviderConfig    `toml:"provider"`
 	Translation TranslationConfig `toml:"translation"`
 	OCR         OCRConfig         `toml:"ocr"`
+	Navigation  NavigationConfig  `toml:"navigation"`
 	KeyBindings KeyBindingsConfig `toml:"keybindings"`
 	Appearance  AppearanceConfig  `toml:"appearance"`
 	SocketPath  string            `toml:"-"`
@@ -353,6 +391,7 @@ func DefaultConfig() Config {
 			// is called. Any explicit language code passes through unchanged.
 			TargetLang: "auto",
 		},
+		Navigation:  DefaultNavigation(),
 		KeyBindings: DefaultKeyBindings(),
 		Appearance:  DefaultAppearance(),
 	}
@@ -440,6 +479,15 @@ base_url = "https://aip.baidubce.com"
 api_key_env = "BAIDU_OCR_API_KEY"
 secret_key_env = "BAIDU_OCR_SECRET_KEY"
 
+[navigation]
+# When true, after manually scrolling the viewport, pressing previous_record (h)
+# or next_record (l) anchors to the first record header visible in the viewport:
+# h selects the record above it (or clamps to the current record when none
+# precedes it), and l selects that first visible header. Consecutive h/l presses
+# step across records directly so navigation never stalls on short or tall cards.
+# When false, h/l always step relative to the currently active record.
+follow_viewport = true
+
 [appearance]
 # Surface-level background of the TUI.
 #   false = paint background across the whole terminal surface (width x
@@ -481,6 +529,8 @@ padding_right = 1
 # Translation cards in the history list.
 border_foreground = "62"
 background = ""
+active_border_foreground = "86"
+active_background = ""
 
 [appearance.source]
 foreground = "241"
@@ -517,6 +567,15 @@ prompt_bold = true
 background = "240"
 foreground = "15"
 
+[appearance.copy_notice]
+# Brief top-right indicator shown when text is copied to the clipboard.
+enabled = true
+text = "Copied"
+duration_ms = 1500
+foreground = "86"
+background = ""
+bold = true
+
 [keybindings]
 # Every action needs at least one key; an empty list is a config error.
 # Keys are Bubble Tea key names: "q", "esc", "enter", "up", "pgdown",
@@ -534,6 +593,7 @@ goto_top = ["home", "g"]
 goto_bottom = ["end", "G"]
 previous_record = ["h"]
 next_record = ["l"]
+copy_record = ["c"]
 retry = ["r"]
 dismiss_error = ["esc"]
 cancel_input = ["esc"]
@@ -859,6 +919,9 @@ func (c Config) Validate() error {
 				a.name, a.left, a.right)
 		}
 	}
+	if c.Appearance.CopyNotice.DurationMs < 0 {
+		return fmt.Errorf("appearance.copy_notice.duration_ms must not be negative (got %d)", c.Appearance.CopyNotice.DurationMs)
+	}
 	// An explicitly empty language is not "auto" — ResolveTargetLang only
 	// special-cases "auto", and the providers do not agree on what "" means
 	// (openai-compatible silently omits the sentence; google and deepl send
@@ -899,6 +962,7 @@ func DefaultKeyBindings() KeyBindingsConfig {
 		GotoBottom:     []string{"end", "G"},
 		PreviousRecord: []string{"h"},
 		NextRecord:     []string{"l"},
+		CopyRecord:     []string{"c"},
 		Retry:          []string{"r"},
 		DismissError:   []string{"esc"},
 		CancelInput:    []string{"esc"},
@@ -975,6 +1039,7 @@ type fingerprintInput struct {
 	// every request, not provider identity.
 	Appearance  AppearanceConfig  `json:"appearance"`
 	KeyBindings KeyBindingsConfig `json:"keybindings"`
+	Navigation  NavigationConfig  `json:"navigation"`
 	// TranslationSystemPrompt is the resolved translation.system_prompt.
 	TranslationSystemPrompt string `json:"translation_system_prompt"`
 }
@@ -1002,6 +1067,7 @@ func (c Config) Fingerprint() string {
 		Proxy:                   c.Provider.Proxy,
 		Appearance:              c.Appearance,
 		KeyBindings:             c.KeyBindings,
+		Navigation:              c.Navigation,
 		TranslationSystemPrompt: c.Translation.SystemPrompt,
 	}
 

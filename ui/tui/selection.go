@@ -105,22 +105,55 @@ func (m Model) clampDragPoint(x, y int) *SelectionPoint {
 	}
 }
 
-// handleMouse drives history selection. A selection change only moves the
-// highlight, so it re-renders from the semantic map refreshHistory built; it
-// deliberately does not rebuild the map or recalculate viewport height/scroll.
+// recordIndexAtScreen maps a terminal mouse coordinate inside the history
+// viewport to the record spanning that visual row (border, body, or padding),
+// or -1 if outside the history viewport or past all rows.
+func (m Model) recordIndexAtScreen(x, y int) int {
+	if len(m.Records) == 0 || len(m.semRows) == 0 {
+		return -1
+	}
+	if x < 0 || x >= m.viewport.Width() {
+		return -1
+	}
+	vpLocalY := y - m.headerHeight()
+	if vpLocalY < 0 || vpLocalY >= m.viewport.Height() {
+		return -1
+	}
+	vr := vpLocalY + m.viewport.YOffset()
+	if vr < 0 || vr >= len(m.semRows) {
+		return -1
+	}
+	starts := m.historyRecordStartRows()
+	if len(starts) == 0 {
+		return -1
+	}
+	return recordIndexForOffset(starts, vr)
+}
+
+// handleMouse drives history selection and click-to-select. A selection or
+// active-record change only moves the highlight, so it re-renders from the
+// semantic map refreshHistory built; it deliberately does not rebuild the map
+// or recalculate viewport height/scroll.
 func (m Model) handleMouse(msg tea.Msg) (Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.MouseClickMsg:
 		mouse := msg.Mouse()
 		if mouse.Button == tea.MouseLeft {
+			recIdx := m.recordIndexAtScreen(mouse.X, mouse.Y)
 			pt := m.screenToSelectionPoint(mouse.X, mouse.Y)
-			if pt == nil {
+			if recIdx < 0 && pt == nil {
 				return m, nil
 			}
-			m.sel.selecting = true
-			m.sel.start = *pt
-			m.sel.end = *pt
-			m.viewport.SetContent(m.renderRecordsWithHighlight())
+			if recIdx >= 0 {
+				m.clickPressed = true
+				m.clickRecord = recIdx
+			}
+			if pt != nil {
+				m.sel.selecting = true
+				m.sel.start = *pt
+				m.sel.end = *pt
+				m.viewport.SetContent(m.renderRecordsWithHighlight())
+			}
 			return m, nil
 		}
 		return m, nil
@@ -129,8 +162,12 @@ func (m Model) handleMouse(msg tea.Msg) (Model, tea.Cmd) {
 		if !m.mouseInHistoryViewport(msg.Mouse()) {
 			return m, nil
 		}
+		before := m.viewport.YOffset()
 		var cmd tea.Cmd
 		m.viewport, cmd = m.viewport.Update(msg)
+		if m.viewport.YOffset() != before {
+			m.scrollDetached = true
+		}
 		return m, cmd
 
 	case tea.MouseMotionMsg:
@@ -146,26 +183,48 @@ func (m Model) handleMouse(msg tea.Msg) (Model, tea.Cmd) {
 
 	case tea.MouseReleaseMsg:
 		mouse := msg.Mouse()
-		if mouse.Button == tea.MouseLeft && m.sel.selecting {
+		if mouse.Button != tea.MouseLeft {
+			return m, nil
+		}
+		pressed := m.clickPressed
+		clickedRec := m.clickRecord
+		m.clickPressed = false
+		m.clickRecord = -1
+
+		if m.sel.selecting {
 			m.sel.selecting = false
 			pt := m.clampDragPoint(mouse.X, mouse.Y)
 			if pt != nil {
 				m.sel.end = *pt
 			}
 
-			// Extract and copy before clearing the selection, because
+			// Extract before clearing the selection, because
 			// extractSelectedText reads m.sel.
 			text := m.extractSelectedText()
-			var cmd tea.Cmd
+			m.sel = selection{}
+
 			if text != "" {
-				cmd = m.copyToClipboard(text)
+				m.viewport.SetContent(m.renderRecordsWithHighlight())
+				return m, m.copyToClipboard(text)
 			}
 
-			// Releasing always ends the selection lifecycle: the highlight
-			// disappears immediately, no Escape or second click required.
-			m.sel = selection{}
+			// Empty selection (plain click without dragging) selects the
+			// clicked record if press and release landed on the same card.
+			if pressed && clickedRec >= 0 && m.recordIndexAtScreen(mouse.X, mouse.Y) == clickedRec {
+				m.selectedRecord = clickedRec
+				m.scrollDetached = false
+			}
 			m.viewport.SetContent(m.renderRecordsWithHighlight())
-			return m, cmd
+			return m, nil
+		}
+
+		if pressed && clickedRec >= 0 && m.recordIndexAtScreen(mouse.X, mouse.Y) == clickedRec {
+			changed := m.activeRecordIndex() != clickedRec || m.selectedRecord != clickedRec
+			m.selectedRecord = clickedRec
+			m.scrollDetached = false
+			if changed {
+				m.viewport.SetContent(m.renderRecordsWithHighlight())
+			}
 		}
 		return m, nil
 	}
@@ -502,6 +561,14 @@ type clipboardWrite func(text string) error
 // surface it without blocking the selection lifecycle.
 type clipboardErrorMsg struct{ err error }
 
+// clipboardCopiedMsg is emitted when a clipboard write succeeds so the UI can
+// show a brief copy-success notice.
+type clipboardCopiedMsg struct{}
+
+// copyNoticeExpiredMsg hides the copy notice when its timer fires if no newer
+// copy has bumped copyNoticeID.
+type copyNoticeExpiredMsg struct{ id int }
+
 // osc52ClipboardWrite is the production clipboard writer. It emits an OSC 52
 // sequence on stderr, which the terminal turns into a clipboard write.
 func osc52ClipboardWrite(text string) error {
@@ -520,7 +587,7 @@ func (m Model) copyToClipboard(text string) tea.Cmd {
 		if err := write(text); err != nil {
 			return clipboardErrorMsg{err: err}
 		}
-		return nil
+		return clipboardCopiedMsg{}
 	}
 }
 
@@ -580,13 +647,23 @@ func (m Model) renderRecordHighlighted(record core.TranslationRecord, viewportWi
 		viewportWidth = 1
 	}
 	th := m.themeOr()
-	style := th.Record.Width(viewportWidth)
+	recStyle := th.Record
+	srcStyle := th.Source
+	transStyle := th.Translation
+	errStyle := th.Error
+	if recordIndex == m.activeRecordIndex() {
+		recStyle = th.ActiveRecord
+		srcStyle = th.ActiveSource
+		transStyle = th.ActiveTranslation
+		errStyle = th.ActiveError
+	}
+	style := recStyle.Width(viewportWidth)
 
 	// Build the top border line with the language label embedded.
 	// The top border must match the full outer card width (viewportWidth),
 	// not contentWidth, because the border characters themselves occupy
 	// the outer edge of the card.
-	topBorder := m.renderTopBorderLine(record, viewportWidth)
+	topBorder := m.renderTopBorderLine(record, viewportWidth, recStyle)
 
 	// Body lines are addressed by position within the record, not by their
 	// text: buildSemanticMap appends source first and then (at most) one of
@@ -595,14 +672,14 @@ func (m Model) renderRecordHighlighted(record core.TranslationRecord, viewportWi
 	var parts []string
 
 	srcContent := sanitizeDisplay(record.Source)
-	parts = append(parts, m.renderRecordLineAt(recordIndex, 0, srcContent, th.Source))
+	parts = append(parts, m.renderRecordLineAt(recordIndex, 0, srcContent, srcStyle))
 
 	if record.Error != "" {
 		errContent := sanitizeDisplay(fmt.Sprintf("Error: %s", record.Error))
-		parts = append(parts, m.renderRecordLineAt(recordIndex, 1, errContent, th.Error))
+		parts = append(parts, m.renderRecordLineAt(recordIndex, 1, errContent, errStyle))
 	} else if record.Translation != "" {
 		transContent := sanitizeDisplay(record.Translation)
-		parts = append(parts, m.renderRecordLineAt(recordIndex, 1, transContent, th.Translation))
+		parts = append(parts, m.renderRecordLineAt(recordIndex, 1, transContent, transStyle))
 	}
 
 	content := lipgloss.JoinVertical(lipgloss.Left, parts...)
@@ -615,7 +692,7 @@ func (m Model) renderRecordHighlighted(record core.TranslationRecord, viewportWi
 		lines[0] = topBorder
 	}
 	if len(lines) > 1 {
-		lines[len(lines)-1] = m.renderBottomBorderLine(record, viewportWidth)
+		lines[len(lines)-1] = m.renderBottomBorderLine(record, viewportWidth, recStyle)
 	}
 	return strings.Join(lines, "\n")
 }
@@ -626,8 +703,8 @@ func (m Model) renderRecordHighlighted(record core.TranslationRecord, viewportWi
 // characters filling the remaining space.
 // outerWidth is the full display width of the card including border characters
 // (i.e. viewportWidth, NOT contentWidth).
-func (m Model) renderTopBorderLine(record core.TranslationRecord, outerWidth int) string {
-	borders := m.themeOr().Record.GetBorderStyle()
+func (m Model) renderTopBorderLine(record core.TranslationRecord, outerWidth int, recStyle lipgloss.Style) string {
+	borders := recStyle.GetBorderStyle()
 	leftChar := borders.TopLeft
 	rightChar := borders.TopRight
 	horizChar := borders.Top
@@ -650,7 +727,7 @@ func (m Model) renderTopBorderLine(record core.TranslationRecord, outerWidth int
 		dashCount = 0
 	}
 
-	borderTextStyle := recordBorderTextStyle(m.themeOr().Record)
+	borderTextStyle := recordBorderTextStyle(recStyle)
 
 	if labelWidth+2 > avail {
 		// Label doesn't fit even with minimum one dash on each side.
@@ -678,8 +755,8 @@ func (m Model) renderTopBorderLine(record core.TranslationRecord, outerWidth int
 // renderBottomBorderLine builds the bottom border line of a card with the
 // model name right-aligned. For example: └──────── Qwen2.5-7B-Instruct─┘
 // If no model metadata is present, renders a plain bottom border.
-func (m Model) renderBottomBorderLine(record core.TranslationRecord, outerWidth int) string {
-	borders := m.themeOr().Record.GetBorderStyle()
+func (m Model) renderBottomBorderLine(record core.TranslationRecord, outerWidth int, recStyle lipgloss.Style) string {
+	borders := recStyle.GetBorderStyle()
 	leftChar := borders.BottomLeft
 	rightChar := borders.BottomRight
 	horizChar := borders.Bottom
@@ -696,7 +773,7 @@ func (m Model) renderBottomBorderLine(record core.TranslationRecord, outerWidth 
 		dashCount = 0
 	}
 
-	borderTextStyle := recordBorderTextStyle(m.themeOr().Record)
+	borderTextStyle := recordBorderTextStyle(recStyle)
 
 	if label == "" || labelWidth+2 > avail {
 		// No label or label doesn't fit: plain border.

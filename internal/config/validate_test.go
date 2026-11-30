@@ -103,8 +103,26 @@ base_url = "https://example.invalid"
 api_key_env = "A"
 secret_key_env = "S"
 
+[navigation]
+follow_viewport = false
+
+[appearance.record]
+border_foreground = "62"
+background = ""
+active_border_foreground = "86"
+active_background = "236"
+
+[appearance.copy_notice]
+enabled = true
+text = "Copied"
+duration_ms = 1200
+foreground = "86"
+background = ""
+bold = true
+
 [keybindings]
 quit = ["q"]
+copy_record = ["c"]
 `))
 	if err != nil {
 		t.Fatalf("Load rejected a fully-populated valid config: %v", err)
@@ -235,6 +253,19 @@ func TestValidateRejectsEmptyLanguages(t *testing.T) {
 
 // Validate must not reject a legitimate zero timeout: it means "unset" and
 // Normalize resolves it to the default before Validate runs in Load.
+func TestValidateRejectsNegativeCopyNoticeDuration(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Appearance.CopyNotice.DurationMs = -1
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("Validate accepted negative copy_notice.duration_ms")
+	}
+
+	cfg.Appearance.CopyNotice.DurationMs = 0
+	if err := cfg.Validate(); err != nil {
+		t.Errorf("Validate rejected zero copy_notice.duration_ms: %v", err)
+	}
+}
+
 func TestValidateAcceptsZeroTimeout(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Provider.Timeout = 0

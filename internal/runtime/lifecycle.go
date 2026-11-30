@@ -361,7 +361,8 @@ func runServer(text string, inputInitial, displayMode bool, cfg config.Config) {
 	km := tui.NewKeyMapFromBindings(cfg.ResolveKeyBindings())
 	theme := tui.NewTheme(cfg.Appearance)
 
-	tuiModel := tui.New(initialState, svc, text, cfg.Translation.SourceLang, cfg.Translation.TargetLang, inputInitial, displayMode, km, theme)
+	tuiModel := tui.New(initialState, svc, text, cfg.Translation.SourceLang, cfg.Translation.TargetLang, inputInitial, displayMode, km, theme).
+		WithNavigation(cfg.Navigation)
 
 	// WithoutSignalHandler: signals are handled by the NotifyContext above,
 	// which owns cleanup and quits the program. Leaving bubbletea's handler

@@ -172,6 +172,7 @@ server 启动时就固定在 provider 中，因此参与配置 fingerprint：修
 | 上/下翻页 | `pgup` / `pgdown`、`b` / `f` |
 | 跳到顶部/底部 | `home` / `end`、`g` / `G` |
 | 上一条/下一条记录 | `h` / `l` |
+| 复制选中记录 | `c` |
 | 重试 | `r` |
 | 关闭错误提示 | `esc` |
 | 取消输入 | `esc` |
@@ -186,7 +187,18 @@ quit = ["q", "ctrl+c", "esc"]
 manual_input = [",", "，"]
 ```
 
-每个动作至少需要一个按键，为空会报配置错误。不同动作的按键允许重复；TUI 按固定顺序处理（关闭错误 > 退出 > 手动输入 > 滚动 > 导航 > 重试；输入模式下复制 > 取消 > 提交 > 打字）。
+每个动作至少需要一个按键，为空会报配置错误。不同动作的按键允许重复；TUI 按固定顺序处理（关闭错误 > 退出 > 手动输入 > 滚动 > 导航 > 复制选中记录 > 重试；输入模式下复制 > 取消 > 提交 > 打字）。
+
+### 导航与视角跟随
+
+鼠标左键点击卡片（或按 `h`/`l`）可锁定条目，按 `c`（`copy_record`）即可复制当前锁定条目的译文（在 OCR 展示模式下则复制识别文本）。可选的 `[navigation]` 段控制 `h`/`l` 如何与手动滚动交互：
+
+```toml
+[navigation]
+follow_viewport = true   # 手动滚动后，按 h/l 按当前视角第一个可见头部锚定
+```
+
+设为 `follow_viewport = false` 时，`h`/`l` 始终基于当前锁定条目做 `±1` 跳转。导航配置参与 IPC 配置指纹。
 
 ### 界面外观
 
@@ -202,6 +214,15 @@ enabled = true                   # false = 隐藏标题行
 
 [appearance.status_bar]
 enabled = true                   # false = 隐藏信息栏
+
+[appearance.record]
+active_border_foreground = "86"  # 锁定条目的边框颜色
+active_background = ""           # 锁定条目的背景颜色（可选）
+
+[appearance.copy_notice]
+enabled = true                   # 复制成功后在右上角显示短暂提示
+text = "Copied"
+duration_ms = 1500
 ```
 
 背景行为说明：
@@ -210,7 +231,7 @@ enabled = true                   # false = 隐藏信息栏
 - `background` 接受 ANSI 调色板编号（`"235"`）或十六进制颜色（`"#1e1e1e"`），解析方式与其他外观颜色一致。它不会自动匹配你的终端背景色——请按自己的终端配色设置（运行时不会变化；该值参与 IPC 配置指纹，配置不一致的新调用会被拒绝，而不是把文本发给正在运行的服务端）。为空或无法解析时禁用底色填充（组件与选中高亮的颜色仍然生效）。
 - `transparent_background = true`：TUI 不绘制任何表面或组件背景（仅保留选中高亮），终端/foot 的背景直接透出。实际透明程度受终端本身限制（foot 的 `alpha`/`alpha-mode` 设置）；TUI 从不读写终端背景（不发 OSC 11）。
 
-各子段（`header`、`status_bar`、`record`、`source`、`translation`、`error`、`error_panel`、`loading`、`input`、`selection`）还接受 `configs/example.toml` 中列出的颜色与显示字段。外观与按键绑定参与 IPC 配置指纹；翻译 system prompt 同样参与指纹，而翻译语言不参与 —— 它们随每条请求下发。
+各子段（`header`、`status_bar`、`record`、`source`、`translation`、`error`、`error_panel`、`loading`、`input`、`selection`、`copy_notice`）还接受 `configs/example.toml` 中列出的颜色与显示字段。导航、外观与按键绑定参与 IPC 配置指纹；翻译 system prompt 同样参与指纹，而翻译语言不参与 —— 它们随每条请求下发。
 
 ## Provider
 
