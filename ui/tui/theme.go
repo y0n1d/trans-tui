@@ -103,16 +103,16 @@ func NewTheme(a config.AppearanceConfig) Theme {
 	// Cards and the error panel keep their fixed 1-cell horizontal padding:
 	// the semantic map's row offsets are derived from that frame
 	// (recordBorderPadding, leftOffset), so it must not become configurable.
-	t.Record = withBackground(
+	t.Record = withPanelBackground(
 		horizontalPadding(borderStyle(lipgloss.NewStyle(), a.Record.BorderForeground), 1, 1),
 		a.Record.Background, tr,
 	)
 
-	t.Source = withBold(withForeground(lipgloss.NewStyle(), a.Source.Foreground), a.Source.Bold)
-	t.Translation = withForeground(lipgloss.NewStyle(), a.Translation.Foreground)
-	t.Error = withBold(withForeground(lipgloss.NewStyle(), a.Error.Foreground), a.Error.Bold)
+	t.Source = withBackground(withBold(withForeground(lipgloss.NewStyle(), a.Source.Foreground), a.Source.Bold), a.Record.Background, tr)
+	t.Translation = withBackground(withForeground(lipgloss.NewStyle(), a.Translation.Foreground), a.Record.Background, tr)
+	t.Error = withBackground(withBold(withForeground(lipgloss.NewStyle(), a.Error.Foreground), a.Error.Bold), a.Record.Background, tr)
 
-	t.ErrorPanel = withBackground(
+	t.ErrorPanel = withPanelBackground(
 		withForeground(
 			horizontalPadding(borderStyle(lipgloss.NewStyle(), a.ErrorPanel.BorderForeground), 1, 1),
 			a.ErrorPanel.Foreground,
@@ -123,7 +123,7 @@ func NewTheme(a config.AppearanceConfig) Theme {
 	t.Loading = withBold(withForeground(lipgloss.NewStyle(), a.Loading.Foreground), a.Loading.Bold)
 
 	t.InputPanel = borderStyle(lipgloss.NewStyle(), a.Input.BorderForeground)
-	t.InputPanel = withBackground(t.InputPanel, a.Input.Background, tr)
+	t.InputPanel = withPanelBackground(t.InputPanel, a.Input.Background, tr)
 
 	// The selection highlight stays even when transparent: it marks the
 	// user's own selection, not an application surface.
@@ -131,7 +131,7 @@ func NewTheme(a config.AppearanceConfig) Theme {
 		Background(lipgloss.Color(a.Selection.Background)).
 		Foreground(lipgloss.Color(a.Selection.Foreground))
 
-	t.InputPrompt = withBold(withForeground(lipgloss.NewStyle(), a.Input.PromptForeground), a.Input.PromptBold)
+	t.InputPrompt = withBackground(withBold(withForeground(lipgloss.NewStyle(), a.Input.PromptForeground), a.Input.PromptBold), a.Input.Background, tr)
 
 	return t
 }
@@ -170,6 +170,17 @@ func withBackground(s lipgloss.Style, color string, transparent bool) lipgloss.S
 		return s
 	}
 	return s.Background(lipgloss.Color(color))
+}
+
+// withPanelBackground applies the background color to both a panel's interior
+// and its border cells so opaque panels do not leak SurfaceBackground on side
+// borders.
+func withPanelBackground(s lipgloss.Style, color string, transparent bool) lipgloss.Style {
+	if color == "" || transparent {
+		return s
+	}
+	c := lipgloss.Color(color)
+	return s.Background(c).BorderBackground(c)
 }
 
 func withBold(s lipgloss.Style, bold bool) lipgloss.Style {

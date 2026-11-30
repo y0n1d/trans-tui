@@ -441,12 +441,13 @@ func TestOpaqueSurfaceColorPriority(t *testing.T) {
 	if cardCells == 0 {
 		t.Error("record card component background (17) disappeared from the painted view")
 	}
-	// fg-only content inside the card — the card border and the " World"
-	// run — has no component background in the raw render, so the surface
-	// color fills it: that is the bug this whole mechanism fixes.
-	requireBg(t, g, 0, 2, surface, "record card border (fg-only, surface under it)")
-	requireBg(t, g, 79, 2, surface, "record card right border (fg-only, surface under it)")
-	requireBg(t, g, 8, 2, surface, "record card text without its own background")
+	// Unselected text and side borders inside a card with an explicit
+	// Record.Background carry compCard rather than leaking SurfaceBackground,
+	// while genuinely fg-only text (the default header) receives surface.
+	requireBg(t, g, 0, 2, compCard, "record card left border inherits card background")
+	requireBg(t, g, 79, 2, compCard, "record card right border inherits card background")
+	requireBg(t, g, 8, 2, compCard, "record card unselected text inherits card background")
+	requireBg(t, g, 1, 0, surface, "fg-only header text gets surface background")
 }
 
 // ---------------------------------------------------------------------------
@@ -831,4 +832,100 @@ func TestRecordBordersRespectOpaqueAndTransparentBackground(t *testing.T) {
 	gTrans := parseView(transparent.surfaceView())
 	requireNoBg(t, gTrans, 0, 1, "top border in transparent mode")
 	requireNoBg(t, gTrans, 0, 4, "bottom border in transparent mode")
+}
+
+// TestRecordBackgroundFillsShorterLinesWithoutSurfaceBleed verifies that when
+// Record.Background differs from SurfaceBackground, shorter lines inside a
+// card (including trailing padding after inner text resets or selection
+// highlights) keep Record.Background rather than bleeding SurfaceBackground.
+func TestRecordBackgroundFillsShorterLinesWithoutSurfaceBleed(t *testing.T) {
+	m := newAppearanceModel(t, themeWith(func(a *config.AppearanceConfig) {
+		a.TransparentBackground = false
+		a.Background = "#18181b"
+		a.Record.Background = "#27272a"
+	}), 40, 12)
+	m.Records = append(m.Records, core.TranslationRecord{
+		SourceLang:  "auto",
+		TargetLang:  "zh",
+		Source:      "hi\nline two",
+		Translation: "你好世界",
+	})
+	m = m.refreshHistory(false)
+
+	cardBg := color.RGBA{R: 0x27, G: 0x27, B: 0x2a, A: 0xff}
+	selBg := lipgloss.Color("240")
+
+	// Without selection: every cell across all body rows inside the card must
+	// carry Record.Background, including trailing cells after "hi" (shorter
+	// than "line two" / "你好世界").
+	g := parseView(m.surfaceView())
+	// Row 0 = header, Row 1 = top border, Rows 2..4 = body ("hi", "line two", "你好世界"), Row 5 = bottom border.
+	for y := 2; y <= 4; y++ {
+		for x := 0; x < 40; x++ {
+			if !sameColor(g.rows[y][x].Style.Bg, cardBg) {
+				t.Fatalf("unselected card cell (%d,%d) content=%q bg = %v, want %v",
+					x, y, g.rows[y][x].Content, g.rows[y][x].Style.Bg, cardBg)
+			}
+		}
+	}
+
+	// With a partial selection on the translation line (row 3 in history = screen y 4):
+	// selected cells carry Selection.Background and trailing cells keep Record.Background.
+	m.sel = selection{
+		start: SelectionPoint{VisualRow: 3, CellCol: 0},
+		end:   SelectionPoint{VisualRow: 3, CellCol: 4},
+	}
+	m.viewport.SetContent(m.renderRecordsWithHighlight())
+	gSel := parseView(m.surfaceView())
+	for x := 2; x < 6; x++ {
+		if !sameColor(gSel.rows[4][x].Style.Bg, selBg) {
+			t.Errorf("selected cell (%d,4) bg = %v, want %v", x, gSel.rows[4][x].Style.Bg, selBg)
+		}
+	}
+	for x := 6; x < 40; x++ {
+		if !sameColor(gSel.rows[4][x].Style.Bg, cardBg) {
+			t.Errorf("post-selection trailing cell (%d,4) bg = %v, want %v", x, gSel.rows[4][x].Style.Bg, cardBg)
+		}
+	}
+}
+
+// TestInputPanelBackgroundFillsInteriorWithoutSurfaceBleed verifies that an
+// explicit Input.Background fills the textarea interior rather than letting
+// SurfaceBackground bleed through after text or prompt resets.
+func TestInputPanelBackgroundFillsInteriorWithoutSurfaceBleed(t *testing.T) {
+	m := newAppearanceModel(t, themeWith(func(a *config.AppearanceConfig) {
+		a.TransparentBackground = false
+		a.Background = "#18181b"
+		a.Input.Background = "#27272a"
+	}), 40, 12)
+	m, _ = m.enterInputMode()
+	m.textArea.SetValue("hi")
+	m = m.syncInputLayout()
+
+	inputBg := color.RGBA{R: 0x27, G: 0x27, B: 0x2a, A: 0xff}
+	g := parseView(m.surfaceView())
+
+	// Find the input panel top/bottom border rows (rounded border corners) and
+	// verify every cell on interior rows carries inputBg.
+	topY, botY := -1, -1
+	for y, row := range g.rows {
+		if row[0].Content == "╭" {
+			topY = y
+		}
+		if topY >= 0 && row[0].Content == "╰" {
+			botY = y
+			break
+		}
+	}
+	if topY < 0 || botY <= topY+1 {
+		t.Fatalf("failed to locate input panel bounds: topY=%d botY=%d", topY, botY)
+	}
+	for y := topY + 1; y < botY; y++ {
+		for x := 0; x < 40; x++ {
+			if !sameColor(g.rows[y][x].Style.Bg, inputBg) {
+				t.Errorf("input panel interior cell (%d,%d) content=%q bg = %v, want %v",
+					x, y, g.rows[y][x].Content, g.rows[y][x].Style.Bg, inputBg)
+			}
+		}
+	}
 }
