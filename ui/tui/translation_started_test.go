@@ -89,18 +89,19 @@ func TestTranslationErrorMsgClearsLoadingAfterStarted(t *testing.T) {
 	}
 }
 
-func TestStaleTranslationMessagesIgnoredByRequestID(t *testing.T) {
-	t.Run("IPC newer request ignores stale result and stale error", func(t *testing.T) {
+func TestStaleTranslationMessagesIgnoredBySeq(t *testing.T) {
+	t.Run("newer Seq ignores stale result, error, and delayed started", func(t *testing.T) {
 		m := newTestModel(t)
 
-		m, _ = mustUpdate(t, m, core.TranslationStartedMsg{RequestID: "req-1"})
-		m, _ = mustUpdate(t, m, core.TranslationStartedMsg{RequestID: "req-2"})
-		if !m.Loading || m.activeRequestID != "req-2" {
-			t.Fatalf("precondition: Loading=%v activeRequestID=%q, want true / req-2", m.Loading, m.activeRequestID)
+		m, _ = mustUpdate(t, m, core.TranslationStartedMsg{Seq: 1, RequestID: "req-1"})
+		m, _ = mustUpdate(t, m, core.TranslationStartedMsg{Seq: 2, RequestID: "req-2"})
+		if !m.Loading || m.activeSeq != 2 {
+			t.Fatalf("precondition: Loading=%v activeSeq=%d, want true / 2", m.Loading, m.activeSeq)
 		}
 
-		// Stale result from req-1 must be ignored completely.
+		// Stale result from Seq 1 must be ignored completely.
 		m, _ = mustUpdate(t, m, core.TranslationResultMsg{
+			Seq:         1,
 			RequestID:   "req-1",
 			Source:      "old",
 			Translation: "旧",
@@ -113,12 +114,13 @@ func TestStaleTranslationMessagesIgnoredByRequestID(t *testing.T) {
 		if len(m.Records) != 0 {
 			t.Fatalf("stale TranslationResultMsg corrupted history: records = %d, want 0", len(m.Records))
 		}
-		if m.activeRequestID != "req-2" {
-			t.Errorf("activeRequestID = %q, want req-2", m.activeRequestID)
+		if m.activeSeq != 2 {
+			t.Errorf("activeSeq = %d, want 2", m.activeSeq)
 		}
 
-		// Stale error from req-1 must also be ignored completely.
+		// Stale error from Seq 1 must also be ignored completely.
 		m, _ = mustUpdate(t, m, core.TranslationErrorMsg{
+			Seq:       1,
 			RequestID: "req-1",
 			Source:    "old",
 			Error:     "stale network error",
@@ -133,8 +135,9 @@ func TestStaleTranslationMessagesIgnoredByRequestID(t *testing.T) {
 			t.Fatalf("stale TranslationErrorMsg overwrote LastFailed = %+v, want nil", m.LastFailed)
 		}
 
-		// Matching result from req-2 clears Loading and appends the record.
+		// Matching result from Seq 2 clears Loading and appends the record.
 		m, _ = mustUpdate(t, m, core.TranslationResultMsg{
+			Seq:         2,
 			RequestID:   "req-2",
 			Source:      "new",
 			Translation: "新",
@@ -147,9 +150,53 @@ func TestStaleTranslationMessagesIgnoredByRequestID(t *testing.T) {
 		if len(m.Records) != 1 || m.Records[0].ID != "req-2" || m.Records[0].Translation != "新" {
 			t.Fatalf("unexpected records after matching result: %+v", m.Records)
 		}
+
+		// Delayed TranslationStartedMsg for Seq 1 or Seq 2 arriving after Result(2)
+		// must be ignored so Loading does not re-engage permanently.
+		m, _ = mustUpdate(t, m, core.TranslationStartedMsg{Seq: 1, RequestID: "req-1"})
+		if m.Loading {
+			t.Fatal("delayed TranslationStartedMsg{Seq:1} re-enabled Loading after Seq 2 finished")
+		}
+		m, _ = mustUpdate(t, m, core.TranslationStartedMsg{Seq: 2, RequestID: "req-2"})
+		if m.Loading {
+			t.Fatal("out-of-order TranslationStartedMsg{Seq:2} re-enabled Loading after Seq 2 finished")
+		}
 	})
 
-	t.Run("TUI-initiated request carries unique RequestID and stale reply is dropped", func(t *testing.T) {
+	t.Run("delayed IPC Started{Seq:1} does not drop winning TUI Result{Seq:2}", func(t *testing.T) {
+		m := newTestModel(t)
+
+		// Case A: delayed Started{Seq:1} arrives before TUI Result{Seq:2}.
+		m, _ = mustUpdate(t, m, core.TranslationStartedMsg{Seq: 1, RequestID: "ipc-1"})
+		if !m.Loading || m.activeSeq != 1 {
+			t.Fatalf("precondition: Loading=%v activeSeq=%d, want true / 1", m.Loading, m.activeSeq)
+		}
+		m, _ = mustUpdate(t, m, core.TranslationResultMsg{
+			Seq:         2,
+			RequestID:   "tui-1",
+			Source:      "new",
+			Translation: "胜出",
+			SourceLang:  "en",
+			TargetLang:  "zh",
+		})
+		if m.Loading {
+			t.Fatal("winning TUI Result{Seq:2} must clear Loading")
+		}
+		if m.activeSeq != 2 {
+			t.Errorf("activeSeq = %d, want 2", m.activeSeq)
+		}
+		if len(m.Records) != 1 || m.Records[0].Translation != "胜出" {
+			t.Fatalf("records = %+v, want single winning record", m.Records)
+		}
+
+		// Case B: delayed Started{Seq:1} arrives after TUI Result{Seq:2}.
+		m, _ = mustUpdate(t, m, core.TranslationStartedMsg{Seq: 1, RequestID: "ipc-1"})
+		if m.Loading {
+			t.Fatal("delayed Started{Seq:1} after Result{Seq:2} must not re-enable Loading")
+		}
+	})
+
+	t.Run("TUI-initiated request carries Service Seq and stale reply is dropped", func(t *testing.T) {
 		stub := &stubTranslator{result: translator.TranslationResult{Translation: "旧译文"}}
 		m := New(core.AppState{}, core.NewService(stub), "initial text", "auto", "zh", false, false, DefaultKeyMap(), DefaultTheme())
 		m, schedCmd := mustUpdate(t, m, tea.WindowSizeMsg{Width: 60, Height: 16})
@@ -160,42 +207,38 @@ func TestStaleTranslationMessagesIgnoredByRequestID(t *testing.T) {
 		if initCmd == nil {
 			t.Fatal("expected initial translation cmd")
 		}
-		initReqID := m.activeRequestID
-		if initReqID == "" {
-			t.Fatal("handleInitialTranslation must assign a non-empty activeRequestID")
-		}
 
-		// A newer IPC translation takes over before the initial translation finishes.
-		m, _ = mustUpdate(t, m, core.TranslationStartedMsg{RequestID: "ipc-newer"})
-		if m.activeRequestID != "ipc-newer" {
-			t.Fatalf("activeRequestID = %q, want ipc-newer", m.activeRequestID)
-		}
-
-		// Execute the older TUI-initiated command; its message must carry initReqID
-		// and be ignored by the model because ipc-newer is now active.
+		// Execute the initial TUI command so it gets Service Seq=1.
 		staleMsg := initCmd()
 		resMsg, ok := staleMsg.(core.TranslationResultMsg)
 		if !ok {
 			t.Fatalf("initCmd produced %T, want TranslationResultMsg", staleMsg)
 		}
-		if resMsg.RequestID != initReqID {
-			t.Fatalf("TranslationResultMsg.RequestID = %q, want %q", resMsg.RequestID, initReqID)
+		if resMsg.Seq != 1 || resMsg.RequestID == "" {
+			t.Fatalf("TranslationResultMsg = %+v, want Seq=1 and non-empty RequestID", resMsg)
+		}
+
+		// A newer IPC translation (Seq=2) takes over before resMsg reaches Model.
+		m, _ = mustUpdate(t, m, core.TranslationStartedMsg{Seq: 2, RequestID: "ipc-newer"})
+		if m.activeSeq != 2 {
+			t.Fatalf("activeSeq = %d, want 2", m.activeSeq)
 		}
 
 		m, _ = mustUpdate(t, m, resMsg)
 		if !m.Loading {
-			t.Fatal("stale TUI-initiated TranslationResultMsg cleared Loading while ipc-newer was active")
+			t.Fatal("stale TUI-initiated TranslationResultMsg cleared Loading while Seq 2 was active")
 		}
 		if len(m.Records) != 0 {
 			t.Fatalf("stale TUI-initiated TranslationResultMsg appended record: %+v", m.Records)
 		}
 	})
 
-	t.Run("empty RequestID remains compatible with legacy callers", func(t *testing.T) {
+	t.Run("zero Seq remains compatible with legacy callers without downgrading activeSeq", func(t *testing.T) {
 		m := newTestModel(t)
-		m, _ = mustUpdate(t, m, core.TranslationStartedMsg{RequestID: "req-active"})
+		m, _ = mustUpdate(t, m, core.TranslationStartedMsg{Seq: 5, RequestID: "req-active"})
 
 		m, _ = mustUpdate(t, m, core.TranslationResultMsg{
+			Seq:         0,
 			RequestID:   "",
 			Source:      "legacy",
 			Translation: "兼容",
@@ -203,7 +246,10 @@ func TestStaleTranslationMessagesIgnoredByRequestID(t *testing.T) {
 			TargetLang:  "zh",
 		})
 		if m.Loading {
-			t.Error("empty RequestID result should remain accepted for compatibility")
+			t.Error("zero Seq result should remain accepted for compatibility")
+		}
+		if m.activeSeq != 5 {
+			t.Errorf("activeSeq = %d, want 5 (must not downgrade on Seq=0)", m.activeSeq)
 		}
 		if len(m.Records) != 1 || m.Records[0].Translation != "兼容" {
 			t.Fatalf("unexpected records: %+v", m.Records)
@@ -240,10 +286,6 @@ func TestWithContextCancelsInFlightTUITranslations(t *testing.T) {
 		if cmd == nil {
 			t.Fatal("SubmitInput must return translation command")
 		}
-		reqID := m.activeRequestID
-		if reqID == "" {
-			t.Fatal("SubmitInput must set activeRequestID")
-		}
 
 		msgCh := make(chan tea.Msg, 1)
 		go func() {
@@ -264,8 +306,8 @@ func TestWithContextCancelsInFlightTUITranslations(t *testing.T) {
 			if !ok {
 				t.Fatalf("cancelled translation produced %T, want TranslationErrorMsg", msg)
 			}
-			if errMsg.RequestID != reqID {
-				t.Errorf("error RequestID = %q, want %q", errMsg.RequestID, reqID)
+			if errMsg.Seq != 1 || errMsg.RequestID == "" {
+				t.Errorf("error msg = %+v, want Seq=1 and non-empty RequestID", errMsg)
 			}
 			if !strings.Contains(errMsg.Error, context.Canceled.Error()) {
 				t.Errorf("error = %q, want substring %q", errMsg.Error, context.Canceled.Error())
@@ -287,7 +329,6 @@ func TestWithContextCancelsInFlightTUITranslations(t *testing.T) {
 		if cmd == nil {
 			t.Fatal("handleInitialTranslation must return translation command")
 		}
-		reqID := m.activeRequestID
 
 		msgCh := make(chan tea.Msg, 1)
 		go func() {
@@ -308,8 +349,8 @@ func TestWithContextCancelsInFlightTUITranslations(t *testing.T) {
 			if !ok {
 				t.Fatalf("cancelled initial translation produced %T, want TranslationErrorMsg", msg)
 			}
-			if errMsg.RequestID != reqID {
-				t.Errorf("error RequestID = %q, want %q", errMsg.RequestID, reqID)
+			if errMsg.Seq != 1 || errMsg.RequestID == "" {
+				t.Errorf("error msg = %+v, want Seq=1 and non-empty RequestID", errMsg)
 			}
 			if !strings.Contains(errMsg.Error, context.Canceled.Error()) {
 				t.Errorf("error = %q, want substring %q", errMsg.Error, context.Canceled.Error())
@@ -330,8 +371,8 @@ func TestWithContextCancelsInFlightTUITranslations(t *testing.T) {
 		if !ok {
 			t.Fatalf("got %T, want TranslationErrorMsg", msg)
 		}
-		if errMsg.Error != "boom" || errMsg.RequestID == "" || errMsg.RequestID != m.activeRequestID {
-			t.Fatalf("unexpected error message %+v (activeRequestID=%q)", errMsg, m.activeRequestID)
+		if errMsg.Error != "boom" || errMsg.RequestID == "" || errMsg.Seq != 1 {
+			t.Fatalf("unexpected error message %+v", errMsg)
 		}
 	})
 }

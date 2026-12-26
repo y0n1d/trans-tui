@@ -14,7 +14,11 @@ WORK_DIR="${XDG_RUNTIME_DIR:-/tmp}/trans-tui"
 mkdir -p "$WORK_DIR"
 SEL="$(mktemp "$WORK_DIR/selection-XXXXXX.txt")"
 ERRFILE="$(mktemp "$WORK_DIR/err-XXXXXX.txt")"
-trap 'rm -f "$SEL" "$ERRFILE"' EXIT INT TERM HUP
+cleanup() { rm -f "$SEL" "$ERRFILE"; }
+trap cleanup EXIT
+trap 'cleanup; trap - EXIT INT; kill -INT $$' INT
+trap 'cleanup; trap - EXIT TERM; kill -TERM $$' TERM
+trap 'cleanup; trap - EXIT HUP; kill -HUP $$' HUP
 
 if ! wl-paste --primary --type "text/plain;charset=utf-8" --no-newline > "$SEL" 2>/dev/null; then
     wl-paste --primary --type "text/plain" --no-newline > "$SEL" 2>/dev/null || exit 0

@@ -22,7 +22,11 @@ IMG="$(mktemp "$WORK_DIR/screenshot-XXXXXX.png")"
 # 126), while a file has no size limit. Same lifetime as the screenshot.
 TEXTFILE="$(mktemp "$WORK_DIR/ocr-text-XXXXXX")"
 ERRFILE="$(mktemp "$WORK_DIR/err-XXXXXX.txt")"
-trap 'rm -f "$IMG" "$TEXTFILE" "$ERRFILE"' EXIT INT TERM HUP
+cleanup() { rm -f "$IMG" "$TEXTFILE" "$ERRFILE"; }
+trap cleanup EXIT
+trap 'cleanup; trap - EXIT INT; kill -INT $$' INT
+trap 'cleanup; trap - EXIT TERM; kill -TERM $$' TERM
+trap 'cleanup; trap - EXIT HUP; kill -HUP $$' HUP
 
 # Stage 1: capture region to file (no foot window)
 GEOM="$(slurp)" || exit 0  # slurp cancelled → exit silently

@@ -63,7 +63,7 @@ type Model struct {
 	copyNoticeVisible  bool
 	copyNoticeID       int
 	ctx                context.Context
-	activeRequestID    string
+	activeSeq          uint64
 }
 
 // New builds the TUI model. theme comes from tui.NewTheme(config.Appearance)
@@ -548,9 +548,7 @@ func (m Model) mouseInHistoryViewport(mouse tea.Mouse) bool {
 }
 
 func (m Model) startTranslation(text, srcLang, tgtLang string) (Model, tea.Cmd) {
-	reqID := nextRequestID()
-	m.activeRequestID = reqID
-	return m, m.translateTextWithID(reqID, text, srcLang, tgtLang)
+	return m, m.translateTextWithID(nextRequestID(), text, srcLang, tgtLang)
 }
 
 func (m Model) translateText(text, srcLang, tgtLang string) tea.Cmd {
@@ -561,20 +559,37 @@ func (m Model) translateTextWithID(requestID, text, srcLang, tgtLang string) tea
 	ctx := m.translationContext()
 	svc := m.service
 	return func() tea.Msg {
-		result, err := svc.Translate(ctx, translator.TranslationRequest{
+		var (
+			seq       uint64
+			isCurrent bool
+		)
+		result, err := svc.TranslateWithHooks(ctx, translator.TranslationRequest{
 			Text:       text,
 			SourceLang: srcLang,
 			TargetLang: tgtLang,
+		}, core.TranslateHooks{
+			OnStart: func(s uint64) {
+				seq = s
+			},
+			OnFinish: func(s uint64, _ translator.TranslationResult, _ error, current bool) {
+				seq = s
+				isCurrent = current
+			},
 		})
-		if err != nil {
-			// Superseded means a newer translation took over. That request
-			// owns Loading and the error panel now; surfacing this one would
-			// clear the spinner while the real request is still running and
-			// show a misleading red error.
-			if errors.Is(err, core.ErrSuperseded) {
-				return core.TranslationSupersededMsg{RequestID: requestID}
+		// Superseded means a newer translation took over (either via
+		// ErrSuperseded cancellation or because a newer call entered Service
+		// before this provider call returned). That request owns Loading and
+		// the error panel now; surfacing this one would clear the spinner
+		// while the real request is still running or append a stale record.
+		if !isCurrent || errors.Is(err, core.ErrSuperseded) {
+			return core.TranslationSupersededMsg{
+				Seq:       seq,
+				RequestID: requestID,
 			}
+		}
+		if err != nil {
 			return core.TranslationErrorMsg{
+				Seq:        seq,
 				RequestID:  requestID,
 				Source:     text,
 				Error:      err.Error(),
@@ -583,6 +598,7 @@ func (m Model) translateTextWithID(requestID, text, srcLang, tgtLang string) tea
 			}
 		}
 		return core.TranslationResultMsg{
+			Seq:         seq,
 			RequestID:   requestID,
 			Source:      text,
 			Translation: result.Translation,

@@ -20,6 +20,7 @@ import (
 	"github.com/y0n1d/trans-tui/internal/core"
 	"github.com/y0n1d/trans-tui/internal/ipc"
 	"github.com/y0n1d/trans-tui/internal/translator"
+	"github.com/y0n1d/trans-tui/ui/tui"
 )
 
 type funcTranslator func(ctx context.Context, req translator.TranslationRequest) (translator.TranslationResult, error)
@@ -232,36 +233,63 @@ func TestIPCHandlerStartedOrderingUnderConcurrentSupersession(t *testing.T) {
 	wg.Wait()
 	close(ch)
 
-	var lastStarted string
-	startedCount := 0
+	startedSeqByReq := make(map[string]uint64, requests)
+	reqBySeq := make(map[uint64]string, requests)
 	outcomeCount := 0
+
+	cfg := config.DefaultConfig()
+	model := newTUIModel(context.Background(), svc, "", false, false, cfg)
+	nextModel, _ := model.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	model = nextModel.(tui.Model)
+
 	for msg := range ch {
 		switch m := msg.(type) {
 		case core.TranslationStartedMsg:
-			startedCount++
-			lastStarted = m.RequestID
+			if m.Seq == 0 || m.Seq > requests {
+				t.Fatalf("TranslationStartedMsg(%q) seq=%d out of [1,%d]", m.RequestID, m.Seq, requests)
+			}
+			if prev, dup := reqBySeq[m.Seq]; dup {
+				t.Fatalf("duplicate seq %d for %q and %q", m.Seq, prev, m.RequestID)
+			}
+			startedSeqByReq[m.RequestID] = m.Seq
+			reqBySeq[m.Seq] = m.RequestID
 		case core.TranslationResultMsg:
 			outcomeCount++
-			if m.RequestID != lastStarted {
-				t.Fatalf("TranslationResultMsg(%q) arrived after TranslationStartedMsg(%q): stale result leaked or started reordered",
-					m.RequestID, lastStarted)
+			if m.Seq == 0 {
+				t.Fatalf("TranslationResultMsg(%q) missing Seq", m.RequestID)
+			}
+			if wantReq, ok := reqBySeq[m.Seq]; ok && wantReq != m.RequestID {
+				t.Fatalf("TranslationResultMsg seq=%d RequestID=%q, want %q", m.Seq, m.RequestID, wantReq)
 			}
 		case core.TranslationErrorMsg:
 			outcomeCount++
-			if m.RequestID != lastStarted {
-				t.Fatalf("TranslationErrorMsg(%q) arrived after TranslationStartedMsg(%q): stale error leaked or started reordered",
-					m.RequestID, lastStarted)
+			if m.Seq == 0 {
+				t.Fatalf("TranslationErrorMsg(%q) missing Seq", m.RequestID)
 			}
 		default:
 			t.Fatalf("unexpected msg type %T", msg)
 		}
+
+		updated, _ := model.Update(msg)
+		model = updated.(tui.Model)
 	}
 
-	if startedCount != requests {
-		t.Errorf("startedCount = %d, want %d", startedCount, requests)
+	if len(startedSeqByReq) != requests {
+		t.Errorf("startedCount = %d, want %d", len(startedSeqByReq), requests)
 	}
 	if outcomeCount == 0 {
 		t.Error("expected at least one outcome message for the final winning request")
+	}
+	if model.Loading {
+		t.Fatal("model.Loading stuck true after draining concurrent IPC burst")
+	}
+	if len(model.Records) == 0 {
+		t.Fatal("expected at least the final winning record in model.Records")
+	}
+	winnerReq := reqBySeq[requests]
+	lastRec := model.Records[len(model.Records)-1]
+	if lastRec.ID != winnerReq || lastRec.Translation != "tx:"+winnerReq {
+		t.Fatalf("last record = %+v, want winning request %q", lastRec, winnerReq)
 	}
 }
 
@@ -282,6 +310,7 @@ func TestAcquireIPCServerConcurrentLaunchFallsBackToClient(t *testing.T) {
 
 	var servers atomic.Int32
 	var clients atomic.Int32
+	var succeeded atomic.Int32
 	var winnerMu sync.Mutex
 	var winnerCancel context.CancelFunc
 	var winnerDone <-chan struct{}
@@ -315,12 +344,19 @@ func TestAcquireIPCServerConcurrentLaunchFallsBackToClient(t *testing.T) {
 
 			var stdout bytes.Buffer
 			if err := clientExchange(&stdout, socketPath, "hello", false, false, cfg); err != nil {
+				// Concurrent TypeTranslate clients legitimately race under
+				// Service's latest-wins policy; only ErrSuperseded is expected.
+				if strings.Contains(err.Error(), core.ErrSuperseded.Error()) {
+					return
+				}
 				t.Errorf("clientExchange after losing startup race: %v", err)
 				return
 			}
 			if stdout.String() != "concurrent-ok\n" {
 				t.Errorf("client stdout = %q, want %q", stdout.String(), "concurrent-ok\n")
+				return
 			}
+			succeeded.Add(1)
 		}()
 	}
 
@@ -332,6 +368,18 @@ func TestAcquireIPCServerConcurrentLaunchFallsBackToClient(t *testing.T) {
 	}
 	if got := clients.Load(); got != launchers-1 {
 		t.Fatalf("clients = %d, want %d", got, launchers-1)
+	}
+	if got := succeeded.Load(); got < 1 {
+		t.Fatalf("succeeded clients = %d, want >= 1", got)
+	}
+
+	// Verify the winning server remains healthy for a standalone follow-up request.
+	var followUp bytes.Buffer
+	if err := clientExchange(&followUp, socketPath, "hello", false, false, cfg); err != nil {
+		t.Fatalf("follow-up clientExchange failed: %v", err)
+	}
+	if followUp.String() != "concurrent-ok\n" {
+		t.Fatalf("follow-up stdout = %q, want %q", followUp.String(), "concurrent-ok\n")
 	}
 
 	winnerCancel()
@@ -494,4 +542,216 @@ func TestNewTUIModelWiresContextForCancellation(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("cancelling runtime context did not cancel in-flight TUI translation")
 	}
+}
+
+func TestRuntimeBidirectionalIPCAndTUISupersession(t *testing.T) {
+	t.Run("TUI supersedes IPC while IPC TranslationStartedMsg is delayed", func(t *testing.T) {
+		for _, startedBeforeResult := range []bool{true, false} {
+			name := "delayed Started arrives before TUI Result"
+			if !startedBeforeResult {
+				name = "delayed Started arrives after TUI Result"
+			}
+			t.Run(name, func(t *testing.T) {
+				ipcStarted := make(chan struct{}, 1)
+				svc := core.NewService(funcTranslator(func(ctx context.Context, req translator.TranslationRequest) (translator.TranslationResult, error) {
+					if req.Text == "ipc-old" {
+						select {
+						case ipcStarted <- struct{}{}:
+						default:
+						}
+						<-ctx.Done()
+						return translator.TranslationResult{}, ctx.Err()
+					}
+					return translator.TranslationResult{
+						Translation: "tui-win",
+						Provider:    "fake",
+						Model:       "m",
+					}, nil
+				}))
+
+				cfg := config.DefaultConfig()
+				ipcCh := make(chan tea.Msg, 8)
+				handler := newIPCHandler(cfg, svc, ipcCh)
+
+				model := newTUIModel(context.Background(), svc, "", false, false, cfg)
+				updated, _ := model.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+				model = updated.(tui.Model)
+
+				// 1. IPC request enters Service (Seq=1) and queues TranslationStartedMsg
+				// on ipcCh, but it has not been delivered to the TUI yet.
+				ipcRespCh := make(chan ipc.Response, 1)
+				go func() {
+					ipcRespCh <- handler(context.Background(), ipc.Request{
+						Version:    ipc.ProtocolVersion,
+						Type:       ipc.TypeTranslate,
+						RequestID:  "ipc-1",
+						Text:       "ipc-old",
+						SourceLang: "en",
+						TargetLang: "zh",
+					})
+				}()
+
+				select {
+				case <-ipcStarted:
+				case <-time.After(2 * time.Second):
+					t.Fatal("timed out waiting for IPC translation to start")
+				}
+
+				var delayedStarted core.TranslationStartedMsg
+				select {
+				case msg := <-ipcCh:
+					var ok bool
+					delayedStarted, ok = msg.(core.TranslationStartedMsg)
+					if !ok || delayedStarted.Seq != 1 {
+						t.Fatalf("ipcCh first msg = %#v, want TranslationStartedMsg{Seq:1}", msg)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatal("timed out waiting for IPC TranslationStartedMsg")
+				}
+
+				// 2. Before delayedStarted reaches the TUI, user triggers a TUI translation.
+				updated, _ = model.Update(core.EnterInputModeMsg{})
+				model = updated.(tui.Model)
+				updated, _ = model.Update(tea.PasteMsg{Content: "tui-new"})
+				model = updated.(tui.Model)
+				updated, tuiCmd := model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+				model = updated.(tui.Model)
+				if tuiCmd == nil {
+					t.Fatal("TUI submit must return translation cmd")
+				}
+
+				// 3. TUI cmd runs in Service (Seq=2), superseding IPC (Seq=1).
+				tuiMsg := tuiCmd()
+				resMsg, ok := tuiMsg.(core.TranslationResultMsg)
+				if !ok || resMsg.Seq != 2 || resMsg.Translation != "tui-win" {
+					t.Fatalf("tuiCmd returned %#v, want TranslationResultMsg{Seq:2, Translation:tui-win}", tuiMsg)
+				}
+
+				// IPC handler must finish with ErrSuperseded and emit no outcome to ipcCh.
+				select {
+				case resp := <-ipcRespCh:
+					if resp.OK || !strings.Contains(resp.Error, core.ErrSuperseded.Error()) {
+						t.Fatalf("superseded IPC resp = %+v, want ErrSuperseded", resp)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatal("timed out waiting for superseded IPC handler to finish")
+				}
+				select {
+				case extra := <-ipcCh:
+					t.Fatalf("superseded IPC emitted unexpected msg: %#v", extra)
+				default:
+				}
+
+				// 4. Deliver delayedStarted and resMsg in the order under test.
+				if startedBeforeResult {
+					updated, _ = model.Update(delayedStarted)
+					model = updated.(tui.Model)
+					updated, _ = model.Update(resMsg)
+					model = updated.(tui.Model)
+				} else {
+					updated, _ = model.Update(resMsg)
+					model = updated.(tui.Model)
+					updated, _ = model.Update(delayedStarted)
+					model = updated.(tui.Model)
+				}
+
+				if model.Loading {
+					t.Fatal("model.Loading stuck true after TUI superseded IPC")
+				}
+				if model.Error != "" {
+					t.Fatalf("unexpected model.Error = %q", model.Error)
+				}
+				if len(model.Records) != 1 || model.Records[0].Translation != "tui-win" {
+					t.Fatalf("records = %+v, want single tui-win record", model.Records)
+				}
+			})
+		}
+	})
+
+	t.Run("IPC supersedes TUI without losing result or freezing Loading", func(t *testing.T) {
+		tuiStarted := make(chan struct{}, 1)
+		svc := core.NewService(funcTranslator(func(ctx context.Context, req translator.TranslationRequest) (translator.TranslationResult, error) {
+			if req.Text == "tui-old" {
+				select {
+				case tuiStarted <- struct{}{}:
+				default:
+				}
+				<-ctx.Done()
+				return translator.TranslationResult{}, ctx.Err()
+			}
+			return translator.TranslationResult{
+				Translation: "ipc-win",
+				Provider:    "fake",
+				Model:       "m",
+			}, nil
+		}))
+
+		cfg := config.DefaultConfig()
+		ipcCh := make(chan tea.Msg, 8)
+		handler := newIPCHandler(cfg, svc, ipcCh)
+
+		model := newTUIModel(context.Background(), svc, "tui-old", false, false, cfg)
+		updated, schedCmd := model.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+		model = updated.(tui.Model)
+		updated, tuiCmd := model.Update(schedCmd())
+		model = updated.(tui.Model)
+
+		tuiMsgCh := make(chan tea.Msg, 1)
+		go func() {
+			tuiMsgCh <- tuiCmd()
+		}()
+
+		select {
+		case <-tuiStarted:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for TUI translation to start")
+		}
+
+		// IPC supersedes TUI (Seq=2).
+		resp := handler(context.Background(), ipc.Request{
+			Version:    ipc.ProtocolVersion,
+			Type:       ipc.TypeTranslate,
+			RequestID:  "ipc-2",
+			Text:       "ipc-new",
+			SourceLang: "en",
+			TargetLang: "zh",
+		})
+		if !resp.OK || resp.Translation != "ipc-win" {
+			t.Fatalf("IPC resp = %+v, want OK ipc-win", resp)
+		}
+
+		// TUI cmd must return TranslationSupersededMsg.
+		select {
+		case msg := <-tuiMsgCh:
+			if _, ok := msg.(core.TranslationSupersededMsg); !ok {
+				t.Fatalf("superseded TUI cmd returned %#v, want TranslationSupersededMsg", msg)
+			}
+			updated, _ = model.Update(msg)
+			model = updated.(tui.Model)
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for superseded TUI cmd")
+		}
+		if !model.Loading {
+			t.Fatal("TranslationSupersededMsg must not clear Loading before IPC result arrives")
+		}
+
+		// Deliver IPC's Result BEFORE its Started to also verify out-of-order safety.
+		ipcStartedMsg := (<-ipcCh).(core.TranslationStartedMsg)
+		ipcResultMsg := (<-ipcCh).(core.TranslationResultMsg)
+		if ipcStartedMsg.Seq != 2 || ipcResultMsg.Seq != 2 {
+			t.Fatalf("IPC seqs = (%d, %d), want (2, 2)", ipcStartedMsg.Seq, ipcResultMsg.Seq)
+		}
+
+		updated, _ = model.Update(ipcResultMsg)
+		model = updated.(tui.Model)
+		updated, _ = model.Update(ipcStartedMsg)
+		model = updated.(tui.Model)
+
+		if model.Loading {
+			t.Fatal("model.Loading stuck true when IPC Result overtook IPC Started")
+		}
+		if len(model.Records) != 1 || model.Records[0].Translation != "ipc-win" {
+			t.Fatalf("records = %+v, want single ipc-win record", model.Records)
+		}
+	})
 }

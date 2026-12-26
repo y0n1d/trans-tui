@@ -33,12 +33,12 @@ notify_err() {
     if [ $# -ge 2 ] && [ -n "$2" ]; then
         printf '%s: %s\n' "$1" "$2" >&2
         if command -v notify-send >/dev/null 2>&1; then
-            notify-send -u normal -a "trans-tui" "$1" "$2" >/dev/null 2>&1 || true
+            notify-send -u normal -a "trans-tui" -- "$1" "$2" >/dev/null 2>&1 || true
         fi
     else
         printf 'trans-tui: %s\n' "${1:-command failed}" >&2
         if command -v notify-send >/dev/null 2>&1; then
-            notify-send -u normal -a "trans-tui" "trans-tui" "${1:-command failed}" >/dev/null 2>&1 || true
+            notify-send -u normal -a "trans-tui" -- "trans-tui" "${1:-command failed}" >/dev/null 2>&1 || true
         fi
     fi
 }

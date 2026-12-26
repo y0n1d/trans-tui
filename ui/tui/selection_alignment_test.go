@@ -317,3 +317,25 @@ func TestEmptySourceSemanticRowAlignment(t *testing.T) {
 		t.Fatal("second record source row not found in semRows")
 	}
 }
+
+func TestRenderErrorPanelSanitizesANSIAndControls(t *testing.T) {
+	m := newTestModel(t)
+	rawErr := "\x1b]52;c;aGVsbG8=\x07\x1b[2J\x1b[31mupstream boom\x1b[0m\r\x00\x07\u0085\x9b31mdetail\tcol"
+
+	m, _ = mustUpdate(t, m, core.TranslationErrorMsg{
+		Seq:    1,
+		Source: "hello",
+		Error:  rawErr,
+	})
+
+	panel := m.renderErrorPanel(m.terminalWidth)
+	for _, forbidden := range []string{"\x1b]52", "\x1b[2J", "\x1b[31m", "\r", "\x00", "\x07", "\u0085", "\x9b"} {
+		if strings.Contains(panel, forbidden) {
+			t.Errorf("renderErrorPanel leaked unsanitized sequence %q: %q", forbidden, panel)
+		}
+	}
+	if !strings.Contains(panel, "upstream boom") || !strings.Contains(panel, "detail") {
+		t.Errorf("renderErrorPanel dropped readable error text: %q", panel)
+	}
+	assertRenderHeight(t, m, "after unsanitized TranslationErrorMsg")
+}

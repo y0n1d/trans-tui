@@ -143,7 +143,7 @@ func (m Model) renderErrorPanel(width int) string {
 	if m.Error == "" {
 		return ""
 	}
-	content := fmt.Sprintf("⚠ %s", m.Error)
+	content := fmt.Sprintf("⚠ %s", sanitizeDisplay(m.Error))
 	if width < 1 {
 		width = 1
 	}

@@ -152,11 +152,10 @@ func TestServerMultipleSequentialRequests(t *testing.T) {
 
 // TestServerSocketCleanup proves the graceful-shutdown lifecycle: while the
 // server runs the socket file exists, and once the context is cancelled
-// Serve returns only after its cleanup has removed the socket file. Serve's
-// return — not a sleep — is the sync point. Serve's error value is
-// deliberately not asserted: cleanup()'s os.Remove reports "no such file"
-// because net.UnixListener already unlinked the socket on Close, a
-// pre-existing condition swallowed in production (see the concurrency tests).
+// Serve returns nil only after cleanup() has removed the socket file while
+// still holding the exclusive lock (net.UnixListener auto-unlink is disabled
+// via SetUnlinkOnClose(false), and cleanup() treats os.ErrNotExist as clean).
+// Serve's return — not a sleep — is the sync point.
 func TestServerSocketCleanup(t *testing.T) {
 	socketPath := tempSocketPath(t)
 
@@ -180,7 +179,10 @@ func TestServerSocketCleanup(t *testing.T) {
 	cancel()
 
 	select {
-	case <-serveErr:
+	case err := <-serveErr:
+		if err != nil {
+			t.Fatalf("Serve returned unexpected error on shutdown: %v", err)
+		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Serve did not return after context cancellation: no graceful shutdown")
 	}

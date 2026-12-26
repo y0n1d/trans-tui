@@ -13,7 +13,11 @@ set -e
 WORK_DIR="${XDG_RUNTIME_DIR:-/tmp}/trans-tui"
 mkdir -p "$WORK_DIR"
 ERRFILE="$(mktemp "$WORK_DIR/err-XXXXXX.txt")"
-trap 'rm -f "$ERRFILE"' EXIT INT TERM HUP
+cleanup() { rm -f "$ERRFILE"; }
+trap cleanup EXIT
+trap 'cleanup; trap - EXIT INT; kill -INT $$' INT
+trap 'cleanup; trap - EXIT TERM; kill -TERM $$' TERM
+trap 'cleanup; trap - EXIT HUP; kill -HUP $$' HUP
 
 if trans-tui --check-running >/dev/null 2>&1; then
     if ! trans-tui -i >/dev/null 2>"$ERRFILE"; then

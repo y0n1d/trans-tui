@@ -274,19 +274,22 @@ func newIPCHandler(cfg config.Config, svc *core.Service, ipcCh chan<- tea.Msg) f
 			}
 		}
 
-		// Raise the TUI's Loading indicator and emit the outcome under Service's
-		// latest-wins lock so TranslationStartedMsg cannot reorder ahead of a
-		// superseding request and a late completion cannot clear a newer
-		// request's Loading state.
+		// Tag both start and completion messages with Service's monotonic
+		// sequence number so tui.Model enforces a single latest-wins order
+		// across IPC and TUI requests without holding Service's mutex across
+		// ipcCh sends.
 		result, err := svc.TranslateWithHooks(ctx, translator.TranslationRequest{
 			Text:       req.Text,
 			SourceLang: req.SourceLang,
 			TargetLang: req.TargetLang,
 		}, core.TranslateHooks{
-			OnStart: func() {
-				sendIPCMsg(ctx, ipcCh, core.TranslationStartedMsg{RequestID: req.RequestID})
+			OnStart: func(seq uint64) {
+				sendIPCMsg(ctx, ipcCh, core.TranslationStartedMsg{
+					Seq:       seq,
+					RequestID: req.RequestID,
+				})
 			},
-			OnFinish: func(result translator.TranslationResult, err error, current bool) {
+			OnFinish: func(seq uint64, result translator.TranslationResult, err error, current bool) {
 				if !current {
 					return
 				}
@@ -299,6 +302,7 @@ func newIPCHandler(cfg config.Config, svc *core.Service, ipcCh chan<- tea.Msg) f
 						return
 					}
 					sendIPCMsg(ctx, ipcCh, core.TranslationErrorMsg{
+						Seq:        seq,
 						RequestID:  req.RequestID,
 						Source:     req.Text,
 						Error:      err.Error(),
@@ -308,6 +312,7 @@ func newIPCHandler(cfg config.Config, svc *core.Service, ipcCh chan<- tea.Msg) f
 					return
 				}
 				sendIPCMsg(ctx, ipcCh, core.TranslationResultMsg{
+					Seq:         seq,
 					RequestID:   req.RequestID,
 					Source:      req.Text,
 					Translation: result.Translation,

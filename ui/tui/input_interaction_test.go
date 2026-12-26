@@ -352,11 +352,15 @@ func TestSubmitInputReusesExitCleanupAndClearsError(t *testing.T) {
 	if !m.Loading {
 		t.Error("SubmitInput must set Loading=true")
 	}
-	if m.activeRequestID == "" {
-		t.Error("SubmitInput must assign a non-empty activeRequestID")
-	}
 	if got := lipgloss.Height(m.renderView()); got != m.terminalHeight {
 		t.Errorf("view height after SubmitInput = %d, want %d", got, m.terminalHeight)
+	}
+	resMsg, ok := cmd().(core.TranslationResultMsg)
+	if !ok {
+		t.Fatalf("SubmitInput cmd did not return TranslationResultMsg")
+	}
+	if resMsg.Seq != 1 || resMsg.RequestID == "" {
+		t.Errorf("SubmitInput result = %+v, want Seq=1 and non-empty RequestID", resMsg)
 	}
 }
 

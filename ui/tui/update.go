@@ -293,8 +293,11 @@ func (m Model) handleDisplayText(msg core.DisplayTextMsg) (Model, tea.Cmd) {
 // recalculated because fixedHeightWithoutInput counts the loading row. The
 // matching TranslationResultMsg / TranslationErrorMsg clears Loading again.
 func (m Model) handleTranslationStarted(msg core.TranslationStartedMsg) (Model, tea.Cmd) {
-	if msg.RequestID != "" {
-		m.activeRequestID = msg.RequestID
+	if msg.Seq > 0 && msg.Seq <= m.activeSeq {
+		return m, nil
+	}
+	if msg.Seq > m.activeSeq {
+		m.activeSeq = msg.Seq
 	}
 	m.Loading = true
 	m = m.syncInputLayout()
@@ -310,10 +313,12 @@ func (m Model) handleTranslationSuperseded() (Model, tea.Cmd) {
 }
 
 func (m Model) handleTranslationResult(msg core.TranslationResultMsg) (Model, tea.Cmd) {
-	if m.activeRequestID != "" && msg.RequestID != "" && msg.RequestID != m.activeRequestID {
+	if msg.Seq > 0 && msg.Seq < m.activeSeq {
 		return m, nil
 	}
-	m.activeRequestID = ""
+	if msg.Seq > m.activeSeq {
+		m.activeSeq = msg.Seq
+	}
 	record := core.TranslationRecord{
 		ID:          msg.RequestID,
 		Source:      msg.Source,
@@ -335,10 +340,12 @@ func (m Model) handleTranslationResult(msg core.TranslationResultMsg) (Model, te
 }
 
 func (m Model) handleTranslationError(msg core.TranslationErrorMsg) (Model, tea.Cmd) {
-	if m.activeRequestID != "" && msg.RequestID != "" && msg.RequestID != m.activeRequestID {
+	if msg.Seq > 0 && msg.Seq < m.activeSeq {
 		return m, nil
 	}
-	m.activeRequestID = ""
+	if msg.Seq > m.activeSeq {
+		m.activeSeq = msg.Seq
+	}
 	m.Loading = false
 	m.Error = msg.Error
 	m.LastFailed = &core.TranslationRecord{
