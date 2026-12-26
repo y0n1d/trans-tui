@@ -41,6 +41,14 @@ func TestExampleConfigLoads(t *testing.T) {
 		t.Errorf("translation.system_prompt = %q, want %q",
 			cfg.Translation.SystemPrompt, want.Translation.SystemPrompt)
 	}
+	if cfg.TTS.Command != nil {
+		t.Errorf("tts.command = %v, want nil (disabled)", cfg.TTS.Command)
+	}
+	if len(cfg.KeyBindings.SpeakRecord) != len(want.KeyBindings.SpeakRecord) ||
+		cfg.KeyBindings.SpeakRecord[0] != "." || cfg.KeyBindings.SpeakRecord[1] != "。" {
+		t.Errorf("keybindings.speak_record = %v, want %v",
+			cfg.KeyBindings.SpeakRecord, want.KeyBindings.SpeakRecord)
+	}
 	if cfg.Fingerprint() != want.Fingerprint() {
 		t.Error("configs/example.toml and DefaultConfig must install the same configuration")
 	}
@@ -56,6 +64,7 @@ func TestExampleConfigSectionsAreRecognised(t *testing.T) {
 		"[provider]\ntype = \"google\"\napi_key_env = \"GOOGLE_TRANSLATE_API_KEY\"\ntimeout = 30\n\n[provider.google]\nbase_url = \"https://translation.googleapis.com/language/translate/v2\"\n",
 		"[provider]\ntype = \"libretranslate\"\ntimeout = 30\n\n[provider.libretranslate]\nbase_url = \"http://localhost:5000\"\napi_key_env = \"LIBRETRANSLATE_API_KEY\"\n",
 		"[provider]\ntype = \"deepl\"\napi_key_env = \"DEEPL_API_KEY\"\ntimeout = 30\n\n[provider.deepl]\nbase_url = \"https://api-free.deepl.com\"\n",
+		"[tts]\ncommand = [\"~/.config/niri/scripts/speak-selected-silent.sh\", \"-\"]\n",
 	}
 	for _, toml := range cases {
 		if _, err := Load(writeTempConfig(t, toml)); err != nil {

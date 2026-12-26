@@ -64,6 +64,13 @@ type Model struct {
 	copyNoticeID       int
 	ctx                context.Context
 	activeSeq          uint64
+	speaker            Speaker
+	ttsSpeaking        bool
+	ttsText            string
+	ttsSeq             uint64
+	ttsCancel          context.CancelFunc
+	ttsNotice          string
+	ttsNoticeID        int
 }
 
 // New builds the TUI model. theme comes from tui.NewTheme(config.Appearance)
@@ -132,6 +139,13 @@ func (m Model) WithNavigation(cfg config.NavigationConfig) Model {
 		followViewport: cfg.FollowViewport,
 		set:            true,
 	}
+	return m
+}
+
+// WithSpeaker configures the TTS speaker used by speak_record. A nil speaker
+// leaves TTS disabled.
+func (m Model) WithSpeaker(s Speaker) Model {
+	m.speaker = s
 	return m
 }
 
@@ -290,6 +304,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case clipboardErrorMsg:
 		return m.handleClipboardError(msg)
+
+	case ttsFinishedMsg:
+		return m.handleTTSFinished(msg)
+
+	case ttsNoticeExpiredMsg:
+		return m.handleTTSNoticeExpired(msg)
 	}
 
 	return m, nil

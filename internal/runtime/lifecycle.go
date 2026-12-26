@@ -9,6 +9,7 @@ import (
 	"github.com/y0n1d/trans-tui/internal/core"
 	"github.com/y0n1d/trans-tui/internal/ipc"
 	"github.com/y0n1d/trans-tui/internal/translator"
+	"github.com/y0n1d/trans-tui/internal/tts"
 	"github.com/y0n1d/trans-tui/ui/tui"
 	"io"
 	"net"
@@ -417,7 +418,18 @@ func acquireIPCServer(ctx context.Context, socketPath string, handler ipc.Handle
 	}
 }
 
+func newSpeaker(cfg config.Config) tui.Speaker {
+	if len(cfg.TTS.Command) == 0 {
+		return nil
+	}
+	return tts.NewCommandSpeaker(cfg.TTS.Command)
+}
+
 func newTUIModel(ctx context.Context, svc *core.Service, text string, inputInitial, displayMode bool, cfg config.Config) tui.Model {
+	return newTUIModelWithSpeaker(ctx, svc, text, inputInitial, displayMode, cfg, newSpeaker(cfg))
+}
+
+func newTUIModelWithSpeaker(ctx context.Context, svc *core.Service, text string, inputInitial, displayMode bool, cfg config.Config, speaker tui.Speaker) tui.Model {
 	km := tui.NewKeyMapFromBindings(cfg.ResolveKeyBindings())
 	theme := tui.NewTheme(cfg.Appearance)
 
@@ -433,7 +445,56 @@ func newTUIModel(ctx context.Context, svc *core.Service, text string, inputIniti
 		theme,
 	).
 		WithNavigation(cfg.Navigation).
-		WithContext(ctx)
+		WithContext(ctx).
+		WithSpeaker(speaker)
+}
+
+// runTUIWithShutdown runs the Bubble Tea program while pumping IPC messages
+// and forwarding context cancellation to p.Quit(). It synchronously stops any
+// active TTS speaker before returning on every exit path (normal quit, signal
+// cancellation, or program error).
+func runTUIWithShutdown(ctx context.Context, ipcCh <-chan tea.Msg, speaker tui.Speaker, p *tea.Program) error {
+	if speaker != nil {
+		defer func() { _ = speaker.Stop() }()
+	}
+
+	pumpDone := make(chan struct{})
+	defer close(pumpDone)
+
+	go func() {
+		for {
+			select {
+			case msg := <-ipcCh:
+				p.Send(msg)
+			case <-pumpDone:
+				return
+			}
+		}
+	}()
+
+	// One shutdown path for every signal in the NotifyContext set: ctx
+	// cancellation triggers IPC server cleanup (unlinking the socket while
+	// holding the flock) and ends p.Run. With bubbletea's signal handler
+	// disabled a signal is the only thing that takes this path, so p.Quit()
+	// cannot race another sender.
+	go func() {
+		select {
+		case <-ctx.Done():
+			p.Quit()
+		case <-pumpDone:
+		}
+	}()
+
+	// The initial translation is not sent from here anymore: the TUI schedules
+	// it itself from its first WindowSizeMsg, i.e. once the viewport exists
+	// (ui/tui scheduleInitialTranslation). A goroutine with a fixed delay only
+	// guessed that condition and raced Program.Send against the program's own
+	// initial resize message.
+
+	if _, err := p.Run(); err != nil {
+		return err
+	}
+	return nil
 }
 
 func runServer(stdout io.Writer, text string, inputInitial, displayMode bool, cfg config.Config) error {
@@ -480,7 +541,16 @@ func runServer(stdout io.Writer, text string, inputInitial, displayMode bool, cf
 		<-srvDone
 	}()
 
-	tuiModel := newTUIModel(ctx, svc, text, inputInitial, displayMode, cfg)
+	speaker := newSpeaker(cfg)
+	if speaker != nil {
+		// Cancel the shared runtime context before the final Stop() so no
+		// late tea.Cmd goroutine can spawn a new TTS subprocess after shutdown.
+		defer func() {
+			cancel()
+			_ = speaker.Stop()
+		}()
+	}
+	tuiModel := newTUIModelWithSpeaker(ctx, svc, text, inputInitial, displayMode, cfg, speaker)
 
 	// WithoutSignalHandler: signals are handled by the NotifyContext above,
 	// which owns cleanup and quits the program. Leaving bubbletea's handler
@@ -488,41 +558,5 @@ func runServer(stdout io.Writer, text string, inputInitial, displayMode bool, cf
 	// can deadlock shutdown (see the comment on the NotifyContext).
 	p := tea.NewProgram(tuiModel, tea.WithoutSignalHandler())
 
-	pumpDone := make(chan struct{})
-	defer close(pumpDone)
-
-	go func() {
-		for {
-			select {
-			case msg := <-ipcCh:
-				p.Send(msg)
-			case <-pumpDone:
-				return
-			}
-		}
-	}()
-
-	// One shutdown path for every signal in the NotifyContext set: ctx
-	// cancellation triggers IPC server cleanup (unlinking the socket while
-	// holding the flock) and ends p.Run. With bubbletea's signal handler
-	// disabled a signal is the only thing that takes this path, so p.Quit()
-	// cannot race another sender.
-	go func() {
-		select {
-		case <-ctx.Done():
-			p.Quit()
-		case <-pumpDone:
-		}
-	}()
-
-	// The initial translation is not sent from here anymore: the TUI schedules
-	// it itself from its first WindowSizeMsg, i.e. once the viewport exists
-	// (ui/tui scheduleInitialTranslation). A goroutine with a fixed delay only
-	// guessed that condition and raced Program.Send against the program's own
-	// initial resize message.
-
-	if _, err := p.Run(); err != nil {
-		return err
-	}
-	return nil
+	return runTUIWithShutdown(ctx, ipcCh, speaker, p)
 }

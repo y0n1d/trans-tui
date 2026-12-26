@@ -511,6 +511,7 @@ func TestPartialKeyMapKeepsOtherActionDefaults(t *testing.T) {
 		{"previous_record", km.PreviousRecord.Keys(), defaults.PreviousRecord},
 		{"next_record", km.NextRecord.Keys(), defaults.NextRecord},
 		{"copy_record", km.CopyRecord.Keys(), defaults.CopyRecord},
+		{"speak_record", km.SpeakRecord.Keys(), defaults.SpeakRecord},
 		{"retry", km.Retry.Keys(), defaults.Retry},
 		{"dismiss_error", km.DismissError.Keys(), defaults.DismissError},
 		{"cancel_input", km.CancelInput.Keys(), defaults.CancelInput},

@@ -136,6 +136,11 @@ func (m Model) renderStatusBar() string {
 			parts = append(parts, firstKey(m.keyMap.Quit)+": quit")
 		}
 	}
+	if m.ttsNotice != "" {
+		parts = append(parts, m.ttsNotice)
+	} else if m.ttsSpeaking {
+		parts = append(parts, "Speaking...")
+	}
 	return th.StatusBar.Render(strings.Join(parts, " | "))
 }
 

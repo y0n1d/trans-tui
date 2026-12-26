@@ -37,7 +37,7 @@ func (m Model) handleWindowSize(msg tea.WindowSizeMsg) Model {
 // handleKeyPress dispatches one normal-mode key through key.Matches. The
 // check order is the documented precedence when the same key is bound to
 // several actions: dismiss error > quit > manual input > scrolling >
-// paging > record navigation > copy record > retry. Esc keeps its dual
+// paging > record navigation > copy record > speak record > retry. Esc keeps its dual
 // semantics: with an error visible it dismisses (if bound to dismiss_error),
 // otherwise it quits only when the quit binding contains it.
 func (m Model) handleKeyPress(msg tea.KeyPressMsg) (Model, tea.Cmd) {
@@ -45,6 +45,7 @@ func (m Model) handleKeyPress(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 		return m.handleDismissError()
 	}
 	if m.keyMap.Matches(msg, m.keyMap.Quit) {
+		m.cancelTTS()
 		return m, tea.Quit
 	}
 	if m.keyMap.Matches(msg, m.keyMap.ManualInput) {
@@ -93,6 +94,8 @@ func (m Model) handleKeyPress(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 		m = m.navigateHistory(1)
 	case m.keyMap.Matches(msg, m.keyMap.CopyRecord):
 		return m.handleCopyRecord()
+	case m.keyMap.Matches(msg, m.keyMap.SpeakRecord):
+		return m.handleSpeakRecord()
 	case m.keyMap.Matches(msg, m.keyMap.Retry):
 		return m.handleRetry()
 	}

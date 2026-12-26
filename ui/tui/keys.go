@@ -23,6 +23,7 @@ type KeyMap struct {
 	PreviousRecord key.Binding
 	NextRecord     key.Binding
 	CopyRecord     key.Binding
+	SpeakRecord    key.Binding
 	Retry          key.Binding
 	DismissError   key.Binding
 	CancelInput    key.Binding
@@ -52,6 +53,7 @@ func NewKeyMapFromBindings(kb config.KeyBindingsConfig) KeyMap {
 		PreviousRecord: newBinding(resolved.PreviousRecord),
 		NextRecord:     newBinding(resolved.NextRecord),
 		CopyRecord:     newBinding(resolved.CopyRecord),
+		SpeakRecord:    newBinding(resolved.SpeakRecord),
 		Retry:          newBinding(resolved.Retry),
 		DismissError:   newBinding(resolved.DismissError),
 		CancelInput:    newBinding(resolved.CancelInput),

@@ -83,6 +83,14 @@ target_lang = "auto"
 # api_key_env = "BAIDU_OCR_API_KEY"
 # secret_key_env = "BAIDU_OCR_SECRET_KEY"
 
+# --- TTS configuration ---
+[tts]
+# Local TTS command to speak the active record's English text (argv list,
+# executed directly without a shell; text is piped to stdin). Leading "~/"
+# is expanded to your home directory. Empty list disables TTS.
+# command = ["~/.config/niri/scripts/speak-selected-silent.sh", "-"]
+command = []
+
 # --- Navigation ---
 [navigation]
 # When true, after manually scrolling the viewport, pressing previous_record (h)
@@ -204,6 +212,7 @@ goto_bottom = ["end", "G"]
 previous_record = ["h"]
 next_record = ["l"]
 copy_record = ["c"]
+speak_record = [".", "。"]
 retry = ["r"]
 dismiss_error = ["esc"]
 cancel_input = ["esc"]
