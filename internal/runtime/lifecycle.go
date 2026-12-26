@@ -412,6 +412,25 @@ func acquireIPCServer(ctx context.Context, socketPath string, handler ipc.Handle
 	}
 }
 
+func newTUIModel(ctx context.Context, svc *core.Service, text string, inputInitial, displayMode bool, cfg config.Config) tui.Model {
+	km := tui.NewKeyMapFromBindings(cfg.ResolveKeyBindings())
+	theme := tui.NewTheme(cfg.Appearance)
+
+	return tui.New(
+		core.AppState{},
+		svc,
+		text,
+		cfg.Translation.SourceLang,
+		cfg.Translation.TargetLang,
+		inputInitial,
+		displayMode,
+		km,
+		theme,
+	).
+		WithNavigation(cfg.Navigation).
+		WithContext(ctx)
+}
+
 func runServer(stdout io.Writer, text string, inputInitial, displayMode bool, cfg config.Config) error {
 	prov, err := newProvider(cfg)
 	if err != nil {
@@ -456,13 +475,7 @@ func runServer(stdout io.Writer, text string, inputInitial, displayMode bool, cf
 		<-srvDone
 	}()
 
-	initialState := core.AppState{}
-
-	km := tui.NewKeyMapFromBindings(cfg.ResolveKeyBindings())
-	theme := tui.NewTheme(cfg.Appearance)
-
-	tuiModel := tui.New(initialState, svc, text, cfg.Translation.SourceLang, cfg.Translation.TargetLang, inputInitial, displayMode, km, theme).
-		WithNavigation(cfg.Navigation)
+	tuiModel := newTUIModel(ctx, svc, text, inputInitial, displayMode, cfg)
 
 	// WithoutSignalHandler: signals are handled by the NotifyContext above,
 	// which owns cleanup and quits the program. Leaving bubbletea's handler

@@ -442,3 +442,56 @@ func TestRunServerReturnsProviderErrorWithoutExiting(t *testing.T) {
 		t.Errorf("error = %v, want unknown provider type error", err)
 	}
 }
+
+func TestNewTUIModelWiresContextForCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	started := make(chan struct{}, 1)
+	svc := core.NewService(funcTranslator(func(ctx context.Context, req translator.TranslationRequest) (translator.TranslationResult, error) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-ctx.Done()
+		return translator.TranslationResult{}, ctx.Err()
+	}))
+
+	cfg := config.DefaultConfig()
+	model := newTUIModel(ctx, svc, "hello runtime", false, false, cfg)
+
+	nextModel, schedCmd := model.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	if schedCmd == nil {
+		t.Fatal("expected initial translation schedule cmd on first WindowSizeMsg")
+	}
+	_, translateCmd := nextModel.Update(schedCmd())
+	if translateCmd == nil {
+		t.Fatal("expected initial translation cmd from InitialTranslationMsg")
+	}
+
+	msgCh := make(chan tea.Msg, 1)
+	go func() {
+		msgCh <- translateCmd()
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for TUI translation to start")
+	}
+
+	cancel()
+
+	select {
+	case msg := <-msgCh:
+		errMsg, ok := msg.(core.TranslationErrorMsg)
+		if !ok {
+			t.Fatalf("cancelled translation produced %T, want core.TranslationErrorMsg", msg)
+		}
+		if !strings.Contains(errMsg.Error, context.Canceled.Error()) {
+			t.Errorf("error = %q, want substring %q", errMsg.Error, context.Canceled.Error())
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancelling runtime context did not cancel in-flight TUI translation")
+	}
+}
