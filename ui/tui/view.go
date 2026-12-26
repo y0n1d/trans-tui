@@ -24,7 +24,9 @@ func (m Model) renderView() string {
 	if th.HeaderEnabled {
 		sections = append(sections, m.renderHeader())
 	}
-	sections = append(sections, m.viewport.View())
+	if m.viewport.Height() > 0 {
+		sections = append(sections, m.viewport.View())
+	}
 
 	if m.inputMode {
 		sections = append(sections, m.renderInputPanel())
@@ -141,7 +143,7 @@ func (m Model) renderErrorPanel(width int) string {
 	if m.Error == "" {
 		return ""
 	}
-	content := fmt.Sprintf("⚠ %s", m.Error)
+	content := fmt.Sprintf("⚠ %s", sanitizeDisplay(m.Error))
 	if width < 1 {
 		width = 1
 	}

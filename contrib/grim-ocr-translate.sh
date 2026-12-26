@@ -21,24 +21,41 @@ IMG="$(mktemp "$WORK_DIR/screenshot-XXXXXX.png")"
 # beyond the ~128 KiB a single argument+environment may hold (E2BIG, exit
 # 126), while a file has no size limit. Same lifetime as the screenshot.
 TEXTFILE="$(mktemp "$WORK_DIR/ocr-text-XXXXXX")"
-trap 'rm -f "$IMG" "$TEXTFILE"' EXIT
+ERRFILE="$(mktemp "$WORK_DIR/err-XXXXXX.txt")"
+cleanup() { rm -f "$IMG" "$TEXTFILE" "$ERRFILE"; }
+trap cleanup EXIT
+trap 'cleanup; trap - EXIT INT; kill -INT $$' INT
+trap 'cleanup; trap - EXIT TERM; kill -TERM $$' TERM
+trap 'cleanup; trap - EXIT HUP; kill -HUP $$' HUP
 
 # Stage 1: capture region to file (no foot window)
 GEOM="$(slurp)" || exit 0  # slurp cancelled → exit silently
-grim -g "$GEOM" - > "$IMG"
+if ! grim -g "$GEOM" - > "$IMG" 2>"$ERRFILE"; then
+    notify_err "Screenshot failed" "$(cat "$ERRFILE")"
+    exit 1
+fi
 
 # Stage 2: OCR before opening anything. trans-ocr reads the file directly
-# (no pipe to -). On error it has already printed the reason to stderr; an
-# empty result (blank region, nothing recognized) means nothing to translate.
-trans-ocr "$IMG" > "$TEXTFILE" || exit 1
+# (no pipe to -). On error surface it via notify_err; an empty result (blank
+# region, nothing recognized) means nothing to translate.
+if ! trans-ocr "$IMG" > "$TEXTFILE" 2>"$ERRFILE"; then
+    notify_err "OCR failed" "$(cat "$ERRFILE")"
+    exit 1
+fi
 [ -s "$TEXTFILE" ] || exit 0
 
 # Stage 3: translate, reusing the existing TUI if possible. The text is piped
 # from the file, so neither the command line nor the environment ever carries
 # it: the inner sh -c reads the file itself, which stays correct at any size.
 if trans-tui --check-running >/dev/null 2>&1; then
-    trans-tui < "$TEXTFILE"
+    if ! trans-tui < "$TEXTFILE" >/dev/null 2>"$ERRFILE"; then
+        notify_err "Translation failed" "$(cat "$ERRFILE")"
+        exit 1
+    fi
 else
-    footclient -E --override key-bindings.clipboard-copy=none --title=Translate \
-        sh -c 'trans-tui < "$1"' sh "$TEXTFILE"
+    if ! footclient -E --override key-bindings.clipboard-copy=none --title=Translate \
+        sh -c 'trans-tui < "$1"' sh "$TEXTFILE" 2>"$ERRFILE"; then
+        notify_err "Failed to launch trans-tui" "$(cat "$ERRFILE")"
+        exit 1
+    fi
 fi

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"unicode/utf8"
 )
 
 // Response-size bounds shared by the OCR providers.
@@ -31,13 +32,25 @@ func readBody(r io.Reader) ([]byte, error) {
 	return data, nil
 }
 
-// errorSnippet renders a response body for an error message, capped so a
-// large HTML error page cannot flood the display.
+// errorSnippet renders a response body for an error message, capped at
+// maxErrorSnippet bytes without splitting multi-byte UTF-8 runes so a large
+// HTML error page cannot flood the display or emit truncated replacement runes.
 func errorSnippet(body []byte) string {
-	if len(body) > maxErrorSnippet {
-		body = body[:maxErrorSnippet]
+	if len(body) <= maxErrorSnippet {
+		return string(body)
 	}
-	return string(body)
+	cut := maxErrorSnippet
+	if !utf8.RuneStart(body[cut]) {
+		minCut := max(0, cut-(utf8.UTFMax-1))
+		i := cut - 1
+		for i > minCut && !utf8.RuneStart(body[i]) {
+			i--
+		}
+		if utf8.RuneStart(body[i]) && !utf8.FullRune(body[i:cut]) {
+			cut = i
+		}
+	}
+	return string(body[:cut])
 }
 
 // OCRProvider is the contract for all OCR providers.

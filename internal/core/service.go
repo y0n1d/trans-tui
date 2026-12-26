@@ -18,6 +18,24 @@ type Service struct {
 	translator translator.Translator
 	mu         sync.Mutex
 	cancel     context.CancelCauseFunc
+	seq        uint64
+}
+
+// TranslateHooks observes the start and completion edges of a single Translate
+// call. Callbacks are optional and are invoked without holding Service's mutex,
+// so blocking operations or re-entrant calls into Service cannot deadlock.
+//
+// OnStart runs immediately after releasing the lock once any superseded
+// in-flight call has been cancelled and this call has been assigned its
+// monotonic sequence number seq.
+//
+// OnFinish runs after the provider returns and the lock is released, with the
+// same seq, the resolved result, the final error (already reclassified to
+// ErrSuperseded when applicable), and current == true iff no newer translation
+// took over before completion.
+type TranslateHooks struct {
+	OnStart  func(seq uint64)
+	OnFinish func(seq uint64, result translator.TranslationResult, err error, current bool)
 }
 
 func NewService(t translator.Translator) *Service {
@@ -25,29 +43,53 @@ func NewService(t translator.Translator) *Service {
 }
 
 func (s *Service) Translate(ctx context.Context, req translator.TranslationRequest) (translator.TranslationResult, error) {
+	return s.TranslateWithHooks(ctx, req, TranslateHooks{})
+}
+
+func (s *Service) TranslateWithHooks(ctx context.Context, req translator.TranslationRequest, hooks TranslateHooks) (translator.TranslationResult, error) {
 	req.TargetLang = ResolveTargetLang(req.TargetLang, req.Text)
 
+	var mySeq uint64
+	var cancel context.CancelCauseFunc
 	s.mu.Lock()
 	if s.cancel != nil {
 		// Latest wins: cancel the in-flight call and tag the cause so that
 		// call can tell this apart from an external cancellation.
 		s.cancel(ErrSuperseded)
 	}
-	ctx, cancel := context.WithCancelCause(ctx)
+	s.seq++
+	mySeq = s.seq
+	ctx, cancel = context.WithCancelCause(ctx)
 	s.cancel = cancel
 	s.mu.Unlock()
 
 	defer cancel(nil)
-	result, err := s.translator.Translate(ctx, req)
+
+	if hooks.OnStart != nil {
+		hooks.OnStart(mySeq)
+	}
+
+	var result translator.TranslationResult
+	err := ctx.Err()
+	if err == nil {
+		result, err = s.translator.Translate(ctx, req)
+	}
 	if err != nil {
 		// Only the cancellation caused by supersession is rewritten; a
 		// caller/shutdown cancellation keeps context.Canceled, and a real
 		// provider error passes through untouched.
 		if errors.Is(err, context.Canceled) && errors.Is(context.Cause(ctx), ErrSuperseded) {
-			return result, ErrSuperseded
+			err = ErrSuperseded
 		}
-		return result, err
+	} else {
+		result.TargetLang = req.TargetLang
 	}
-	result.TargetLang = req.TargetLang
-	return result, nil
+
+	if hooks.OnFinish != nil {
+		s.mu.Lock()
+		current := s.seq == mySeq
+		s.mu.Unlock()
+		hooks.OnFinish(mySeq, result, err, current)
+	}
+	return result, err
 }

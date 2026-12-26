@@ -2,6 +2,7 @@ package core
 
 // TranslationResultMsg is a message for a successful translation.
 type TranslationResultMsg struct {
+	Seq         uint64
 	RequestID   string
 	Source      string
 	Translation string
@@ -13,6 +14,7 @@ type TranslationResultMsg struct {
 
 // TranslationErrorMsg is a message for a failed translation.
 type TranslationErrorMsg struct {
+	Seq        uint64
 	RequestID  string
 	Source     string
 	Error      string
@@ -26,6 +28,7 @@ type TranslationErrorMsg struct {
 // owns it), must not populate the error panel, and must not become the retry
 // target. Handlers treat it as a no-op.
 type TranslationSupersededMsg struct {
+	Seq       uint64
 	RequestID string
 }
 
@@ -35,6 +38,7 @@ type TranslationSupersededMsg struct {
 // submit/retry/initial paths do. It is an in-process message and never
 // travels on the IPC wire.
 type TranslationStartedMsg struct {
+	Seq       uint64
 	RequestID string
 }
 

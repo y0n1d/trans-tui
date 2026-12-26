@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"charm.land/bubbles/v2/key"
-	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
 	"github.com/y0n1d/trans-tui/internal/core"
 )
@@ -14,6 +13,9 @@ import (
 func (m Model) handleWindowSize(msg tea.WindowSizeMsg) Model {
 	m.terminalWidth = msg.Width
 	m.terminalHeight = msg.Height
+	m.sel = selection{}
+	m.clickPressed = false
+	m.clickRecord = -1
 
 	// Always update the input layout on resize — including the first resize.
 	// syncInputLayout sets the width only after the prompt is configured and
@@ -291,6 +293,12 @@ func (m Model) handleDisplayText(msg core.DisplayTextMsg) (Model, tea.Cmd) {
 // recalculated because fixedHeightWithoutInput counts the loading row. The
 // matching TranslationResultMsg / TranslationErrorMsg clears Loading again.
 func (m Model) handleTranslationStarted(msg core.TranslationStartedMsg) (Model, tea.Cmd) {
+	if msg.Seq > 0 && msg.Seq <= m.activeSeq {
+		return m, nil
+	}
+	if msg.Seq > m.activeSeq {
+		m.activeSeq = msg.Seq
+	}
 	m.Loading = true
 	m = m.syncInputLayout()
 	m = m.recalcViewportHeight()
@@ -305,6 +313,12 @@ func (m Model) handleTranslationSuperseded() (Model, tea.Cmd) {
 }
 
 func (m Model) handleTranslationResult(msg core.TranslationResultMsg) (Model, tea.Cmd) {
+	if msg.Seq > 0 && msg.Seq < m.activeSeq {
+		return m, nil
+	}
+	if msg.Seq > m.activeSeq {
+		m.activeSeq = msg.Seq
+	}
 	record := core.TranslationRecord{
 		ID:          msg.RequestID,
 		Source:      msg.Source,
@@ -326,6 +340,12 @@ func (m Model) handleTranslationResult(msg core.TranslationResultMsg) (Model, te
 }
 
 func (m Model) handleTranslationError(msg core.TranslationErrorMsg) (Model, tea.Cmd) {
+	if msg.Seq > 0 && msg.Seq < m.activeSeq {
+		return m, nil
+	}
+	if msg.Seq > m.activeSeq {
+		m.activeSeq = msg.Seq
+	}
 	m.Loading = false
 	m.Error = msg.Error
 	m.LastFailed = &core.TranslationRecord{
@@ -350,7 +370,7 @@ func (m Model) handleRetry() (Model, tea.Cmd) {
 	m.Error = ""
 	m = m.recalcViewportHeight()
 	last := *m.LastFailed
-	return m, m.translateText(last.Source, last.SourceLang, last.TargetLang)
+	return m.startTranslation(last.Source, last.SourceLang, last.TargetLang)
 }
 
 func (m Model) handleDismissError() (Model, tea.Cmd) {
@@ -376,17 +396,22 @@ func (m Model) enterInputMode() (Model, tea.Cmd) {
 	if m.inputMode {
 		return m, nil
 	}
+	hadSelection := m.sel != (selection{})
 	m.inputMode = true
 	m.inputSelecting = false
 	m.clickPressed = false
 	m.clickRecord = -1
+	m.sel = selection{}
 	m.textArea.Reset()
 	m.textArea.SetValue("")
 	m.textArea.SetHeight(minInputTextAreaHeight)
 	m = m.syncInputLayout()
 	m.textArea.Focus()
 	m = m.recalcViewportHeight()
-	return m, textarea.Blink
+	if hadSelection && m.ready {
+		m.viewport.SetContent(m.renderRecordsWithHighlight())
+	}
+	return m, nil
 }
 
 func (m Model) exitInputMode() Model {
@@ -423,13 +448,11 @@ func (m Model) handleInputKeyPress(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 		if text == "" {
 			return m, nil
 		}
-		m.inputMode = false
-		m.textArea.Blur()
-		m.textArea.SetValue("")
+		m = m.exitInputMode()
+		m.Error = ""
 		m.Loading = true
 		m = m.recalcViewportHeight()
-		cmd := m.translateText(text, m.sourceLang, m.targetLang)
-		return m, cmd
+		return m.startTranslation(text, m.sourceLang, m.targetLang)
 	}
 
 	var cmd tea.Cmd

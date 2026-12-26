@@ -31,6 +31,9 @@ var alignmentInputs = []struct {
 	{"emoji zwj", core.TranslationRecord{SourceLang: "en", Source: "family 👨‍👩‍👧‍👦 here\nnext 🚀 line", TargetLang: "zh", Translation: "emoji 🎉 translation"}},
 	{"flag", core.TranslationRecord{SourceLang: "en", Source: "flag 🇨🇳 test line\nnext flag 🇯🇵", TargetLang: "zh", Translation: "A\nB"}},
 	{"combining", core.TranslationRecord{SourceLang: "en", Source: "cafe\u0301 line with accents\nnext", TargetLang: "zh", Translation: "A\nB"}},
+	{"ansi sgr", core.TranslationRecord{SourceLang: "en", Source: "\x1b[31;1mred bold\x1b[0m plain\n\x1b[38;5;208morange\x1b[0m", TargetLang: "zh", Translation: "\x1b[32m你好\x1b[0m世界"}},
+	{"ansi osc and controls", core.TranslationRecord{SourceLang: "en", Source: "\x1b]8;;https://example.com\x07click\x1b]8;;\x07\x00\x07\x08\x7f\u0085\u009b\tcol", TargetLang: "zh", Translation: "\x1b]52;c;aGVsbG8=\x07安全\x1b[2J文本"}},
+	{"ansi error", core.TranslationRecord{SourceLang: "en", Source: "\x1b[33mquery\x1b[0m", Error: "\x1b[31mupstream\x1b[0m\x07 error\x00 detail"}},
 }
 
 var alignmentWidths = []int{8, 10, 12, 15, 20, 24, 30, 40, 60, 80}
@@ -183,11 +186,86 @@ func TestSanitizeDisplay(t *testing.T) {
 		{"12345678\tx", "12345678        x"}, // full tab stop
 		{"a\tb\nc\td", "a       b\nc       d"},
 		{"中文\tx", "中文    x"}, // CJK counts as 2 cells
+		{"\x1b[31mred\x1b[0m", "red"},
+		{"\x1b[1;38;5;208mstyled\x1b[0m text", "styled text"},
+		{"\x1b]8;;https://example.com\x07link\x1b]8;;\x07", "link"},
+		{"\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\", "link"},
+		{"\x1b]52;c;aGVsbG8=\x07safe", "safe"},
+		{"\x9b31m8bit\x9b0m", "8bit"},
+		{"a\x00\x07\x08\x0b\x0c\x1f\x7fb", "ab"},
+		{"c1\u0080\u0085\u009b\u009fend", "c1end"},
+		{"\x1b[32m中文\x1b[0m\t\x1b[33mx\x1b[0m\r\nnext", "中文    x\nnext"},
 	}
 	for _, tc := range cases {
 		if got := sanitizeDisplay(tc.in); got != tc.want {
 			t.Errorf("sanitizeDisplay(%q) = %q, want %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+func TestANSITextAlignedBordersAndMouseDragSelection(t *testing.T) {
+	const width = 50
+	rec := &clipboardRecorder{}
+	records := []core.TranslationRecord{
+		{
+			SourceLang:  "en",
+			Source:      "\x1b[31;1mHello\x1b[0m \x1b]8;;https://example.com\x07World\x1b]8;;\x07\x07",
+			TargetLang:  "zh",
+			Translation: "\x1b[32m你好\x1b[0m\x00\x7f\u0085世界",
+		},
+		{
+			SourceLang: "en",
+			Source:     "\x1b[33mRequest\x1b[0m",
+			Error:      "\x1b[31mtimeout\x1b[0m\x08 failed",
+		},
+	}
+	model := clipboardModel(rec, records, width)
+
+	rendered := model.renderRecordsWithHighlight()
+	lines := strings.Split(rendered, "\n")
+	if len(lines) != len(model.semRows) {
+		t.Fatalf("rendered rows (%d) != semRows (%d):\n%s", len(lines), len(model.semRows), rendered)
+	}
+	for i, line := range lines {
+		if gotW := lipgloss.Width(line); gotW != width {
+			t.Errorf("line %d width = %d, want %d (border misaligned): %q", i, gotW, width, line)
+		}
+	}
+
+	// Select "World" from record 0's source line ("Hello World" after ANSI/C0 strip).
+	srcLineID, ok := model.semanticLineIDAt(0, 0)
+	if !ok {
+		t.Fatal("missing source line")
+	}
+	srcRowIdx := model.semLines[srcLineID].rowStart
+	srcRow := model.semRows[srcRowIdx]
+	_, _ = dragSelect(t, model, srcRow.ScreenX0+6, srcRowIdx+1, srcRow.ScreenX0+11, srcRowIdx+1)
+	if len(rec.writes) != 1 || rec.writes[0] != "World" {
+		t.Fatalf("ANSI source drag copied = %q, want [World]", rec.writes)
+	}
+
+	// Select "你好" from record 0's translation line ("你好世界" after ANSI/control strip).
+	transLineID, ok := model.semanticLineIDAt(0, 1)
+	if !ok {
+		t.Fatal("missing translation line")
+	}
+	transRowIdx := model.semLines[transLineID].rowStart
+	transRow := model.semRows[transRowIdx]
+	_, _ = dragSelect(t, model, transRow.ScreenX0, transRowIdx+1, transRow.ScreenX0+4, transRowIdx+1)
+	if len(rec.writes) != 2 || rec.writes[1] != "你好" {
+		t.Fatalf("ANSI translation drag copied = %q, want [你好]", rec.writes)
+	}
+
+	// Select "timeout" from record 1's error line ("Error: timeout failed" after strip).
+	errLineID, ok := model.semanticLineIDAt(1, 1)
+	if !ok {
+		t.Fatal("missing error line")
+	}
+	errRowIdx := model.semLines[errLineID].rowStart
+	errRow := model.semRows[errRowIdx]
+	_, _ = dragSelect(t, model, errRow.ScreenX0+7, errRowIdx+1, errRow.ScreenX0+14, errRowIdx+1)
+	if len(rec.writes) != 3 || rec.writes[2] != "timeout" {
+		t.Fatalf("ANSI error drag copied = %q, want [timeout]", rec.writes)
 	}
 }
 
@@ -238,4 +316,26 @@ func TestEmptySourceSemanticRowAlignment(t *testing.T) {
 	if !found {
 		t.Fatal("second record source row not found in semRows")
 	}
+}
+
+func TestRenderErrorPanelSanitizesANSIAndControls(t *testing.T) {
+	m := newTestModel(t)
+	rawErr := "\x1b]52;c;aGVsbG8=\x07\x1b[2J\x1b[31mupstream boom\x1b[0m\r\x00\x07\u0085\x9b31mdetail\tcol"
+
+	m, _ = mustUpdate(t, m, core.TranslationErrorMsg{
+		Seq:    1,
+		Source: "hello",
+		Error:  rawErr,
+	})
+
+	panel := m.renderErrorPanel(m.terminalWidth)
+	for _, forbidden := range []string{"\x1b]52", "\x1b[2J", "\x1b[31m", "\r", "\x00", "\x07", "\u0085", "\x9b"} {
+		if strings.Contains(panel, forbidden) {
+			t.Errorf("renderErrorPanel leaked unsanitized sequence %q: %q", forbidden, panel)
+		}
+	}
+	if !strings.Contains(panel, "upstream boom") || !strings.Contains(panel, "detail") {
+		t.Errorf("renderErrorPanel dropped readable error text: %q", panel)
+	}
+	assertRenderHeight(t, m, "after unsanitized TranslationErrorMsg")
 }

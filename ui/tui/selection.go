@@ -254,10 +254,10 @@ func (m Model) extractSelectedText() string {
 		line := m.semLines[row.LineID]
 		var startRune, endRune int
 		if vi == s.VisualRow && vi == e.VisualRow {
-			startRune = cellColToCharIndex(line.text, row.StartChar, row.EndChar, s.CellCol)
+			startRune = cellColToStartCharIndex(line.text, row.StartChar, row.EndChar, s.CellCol)
 			endRune = cellColToCharIndex(line.text, row.StartChar, row.EndChar, e.CellCol)
 		} else if vi == s.VisualRow {
-			startRune = cellColToCharIndex(line.text, row.StartChar, row.EndChar, s.CellCol)
+			startRune = cellColToStartCharIndex(line.text, row.StartChar, row.EndChar, s.CellCol)
 			endRune = row.EndChar
 		} else if vi == e.VisualRow {
 			startRune = row.StartChar
@@ -280,6 +280,38 @@ func (m Model) extractSelectedText() string {
 		prevEndChar = row.EndChar
 	}
 	return string(result)
+}
+
+// cellColToStartCharIndex maps a selection start cell column to the rune index
+// of the grapheme cluster covering targetCell (floor semantics). Using floor
+// for the start and cellColToCharIndex (ceiling) for the end ensures dragging
+// from the right half of a wide glyph (e.g. CJK/emoji) to the left half of the
+// next glyph selects the starting glyph rather than collapsing to an empty
+// range and being misclassified as a click.
+func cellColToStartCharIndex(text []rune, startChar, endChar, targetCell int) int {
+	if startChar < 0 {
+		startChar = 0
+	}
+	if endChar > len(text) {
+		endChar = len(text)
+	}
+	cell := 0
+	i := startChar
+	for i < endChar {
+		if cell >= targetCell {
+			return i
+		}
+		n, w := firstGraphemeWidthRunes(text[i:endChar])
+		if n < 1 {
+			break
+		}
+		if cell+w > targetCell {
+			return i
+		}
+		i += n
+		cell += w
+	}
+	return endChar
 }
 
 func cellColToCharIndex(text []rune, startChar, endChar, targetCell int) int {
@@ -429,36 +461,84 @@ func (m *Model) buildSemanticMap(records []core.TranslationRecord, viewportWidth
 	m.semRecordLineStart = lineStart
 }
 
+// needsSanitizeDisplay reports whether text contains any characters that
+// sanitizeDisplay must transform or strip: ANSI escape prefixes (ESC or 8-bit
+// C1 bytes), carriage returns, tabs, or non-printable C0/DEL/C1 control
+// characters.
+func needsSanitizeDisplay(text string) bool {
+	for i := 0; i < len(text); i++ {
+		b := text[i]
+		if (b < 0x20 && b != '\n') || b == 0x7f {
+			return true
+		}
+		if b >= 0x80 {
+			r, size := utf8.DecodeRuneInString(text[i:])
+			if (r == utf8.RuneError && size == 1) || (r >= 0x80 && r <= 0x9f) {
+				return true
+			}
+			i += size - 1
+		}
+	}
+	return false
+}
+
+func isNonPrintableControl(r rune) bool {
+	return (r < 0x20 && r != '\n' && r != '\t') || r == 0x7f || (r >= 0x80 && r <= 0x9f)
+}
+
 // sanitizeDisplay normalizes text before it is measured, wrapped and rendered.
 // buildSemanticMap and renderRecordHighlighted must both call this so the
 // semantic row layout and the rendered layout stay in the same coordinate
 // system. It:
+//   - strips ANSI escape sequences (CSI/SGR/OSC/DCS/8-bit C1) so grapheme
+//     wrapping and width measurement agree with Lip Gloss and the terminal,
 //   - converts CRLF and lone CR to LF (a bare '\r' inside a bordered line
 //     makes the terminal return to column 0 and overwrite the border),
+//   - strips remaining non-printable C0/DEL/C1 control characters,
 //   - expands tabs to spaces so the semantic map, lipgloss and the terminal
 //     agree on tab width.
 func sanitizeDisplay(text string) string {
-	if !strings.ContainsAny(text, "\r\t") {
+	if !needsSanitizeDisplay(text) {
 		return text
 	}
+
+	// Strip ANSI escape sequences before removing C0/C1 controls so sequence
+	// parameters and terminators (such as ESC, BEL, or 8-bit CSI) are removed
+	// as a whole rather than leaving literal parameter fragments behind.
+	text = xansi.Strip(text)
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	text = strings.ReplaceAll(text, "\r", "\n")
+
+	// Strip remaining non-printable C0/DEL/C1 control characters before tab
+	// expansion so grapheme boundaries and tab stops match the rendered text.
+	var cleaned strings.Builder
+	cleaned.Grow(len(text))
+	for _, r := range text {
+		if isNonPrintableControl(r) {
+			continue
+		}
+		cleaned.WriteRune(r)
+	}
+	text = cleaned.String()
+
+	if !strings.ContainsRune(text, '\t') {
+		return text
+	}
 
 	var b strings.Builder
 	b.Grow(len(text))
 	col := 0
 	rest := text
 	for len(rest) > 0 {
-		r, size := utf8.DecodeRuneInString(rest)
-		switch r {
+		switch rest[0] {
 		case '\n':
-			b.WriteRune(r)
-			rest = rest[size:]
+			b.WriteByte('\n')
+			rest = rest[1:]
 			col = 0
 		case '\t':
 			n := 8 - (col % 8)
 			b.WriteString(strings.Repeat(" ", n))
-			rest = rest[size:]
+			rest = rest[1:]
 			col += n
 		default:
 			// Advance by whole grapheme clusters and measure them with the
@@ -466,11 +546,6 @@ func sanitizeDisplay(text string) string {
 			// Per-rune widths would count a ZWJ emoji as its parts and shift
 			// the tab stops, misaligning the semantic map against the render.
 			cluster, w := xansi.FirstGraphemeCluster(rest, xansi.GraphemeWidth)
-			if cluster == "" {
-				// Degenerate input: copy the rune and stop making progress.
-				b.WriteRune(r)
-				return b.String()
-			}
 			b.WriteString(cluster)
 			rest = rest[len(cluster):]
 			col += w
@@ -860,7 +935,7 @@ func (m Model) renderRecordLineAt(recordIndex, bodyLine int, content string, bas
 			continue
 		}
 		startCell, endCell := m.rowSelectionCellRange(vi)
-		startRune := cellColToCharIndex(line.text, row.StartChar, row.EndChar, startCell) - row.StartChar
+		startRune := cellColToStartCharIndex(line.text, row.StartChar, row.EndChar, startCell) - row.StartChar
 		endRune := cellColToCharIndex(line.text, row.StartChar, row.EndChar, endCell) - row.StartChar
 		if startRune < 0 {
 			startRune = 0

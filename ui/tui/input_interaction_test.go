@@ -7,6 +7,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/y0n1d/trans-tui/internal/core"
+	"github.com/y0n1d/trans-tui/internal/translator"
 )
 
 func newSizedInputModel(t *testing.T, width, height int) Model {
@@ -227,10 +228,188 @@ func TestInputCopyShortcutDoesNotClaimCtrlCOrCtrlV(t *testing.T) {
 		t.Fatal("plain Ctrl+C must not disturb textarea selection")
 	}
 
-	_, ctrlVCmd := m.Update(tea.KeyPressMsg{Code: 'v', Mod: tea.ModCtrl})
-	if ctrlVCmd == nil {
-		t.Fatal("Ctrl+V must remain delegated to textarea paste handling")
+	// Ctrl+V must be disabled (no destructive deleteSelection, no leaked
+	// textarea.Paste / atotto/clipboard command). Terminal bracketed paste
+	// (Ctrl+Shift+V -> tea.PasteMsg) remains the supported paste path.
+	updated, ctrlVCmd := m.Update(tea.KeyPressMsg{Code: 'v', Mod: tea.ModCtrl})
+	m = updated.(Model)
+	if ctrlVCmd != nil {
+		t.Fatalf("Ctrl+V must not leak an unhandled paste command, got %T", ctrlVCmd)
 	}
+	if got := m.textArea.Value(); got != "hello world" {
+		t.Fatalf("Ctrl+V modified textarea value: got %q, want %q", got, "hello world")
+	}
+	if !m.textArea.HasSelection() || m.textArea.SelectedText() != "hello" {
+		t.Fatalf("Ctrl+V disturbed selection: has=%v selected=%q, want %q",
+			m.textArea.HasSelection(), m.textArea.SelectedText(), "hello")
+	}
+	if len(clipboard.writes) != 0 {
+		t.Fatalf("Ctrl+V must not touch clipboard: %q", clipboard.writes)
+	}
+
+	// Terminal bracketed paste (Ctrl+Shift+V) still replaces the preserved selection.
+	updated, pasteCmd := m.Update(tea.PasteMsg{Content: "hi"})
+	m = updated.(Model)
+	if pasteCmd != nil {
+		t.Fatalf("tea.PasteMsg returned unexpected command %T", pasteCmd)
+	}
+	if got, want := m.textArea.Value(), "hi world"; got != want {
+		t.Fatalf("tea.PasteMsg value = %q, want %q", got, want)
+	}
+	if m.textArea.HasSelection() {
+		t.Fatal("tea.PasteMsg must clear replaced selection")
+	}
+}
+
+func TestEnterInputModeReturnsNilCmdAndClearsHistorySelection(t *testing.T) {
+	m := newDynamicTestModel(t)
+	m.Records = []core.TranslationRecord{
+		{SourceLang: "en", Source: "Hello World", TargetLang: "zh", Translation: "你好世界"},
+	}
+	m = m.refreshHistory(false)
+	unselectedView := m.viewport.View()
+
+	// Start a drag selection in history without releasing.
+	screenY := firstSelectableRow(m) + m.headerHeight()
+	r, _ := m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: 2, Y: screenY})
+	m = r.(Model)
+	r, _ = m.Update(tea.MouseMotionMsg{Button: tea.MouseLeft, X: 7, Y: screenY})
+	m = r.(Model)
+	if !m.sel.selecting {
+		t.Fatal("precondition: expected active history selection")
+	}
+	if m.viewport.View() == unselectedView {
+		t.Fatal("precondition: expected history selection highlight in viewport")
+	}
+
+	// Entering input mode via shortcut must return nil cmd (no dead textarea.Blink)
+	// and clear the stale history selection & highlight.
+	r, cmd := m.Update(tea.KeyPressMsg{Code: ',', Text: ","})
+	m = r.(Model)
+	if cmd != nil {
+		t.Fatalf("enterInputMode returned non-nil cmd (%T); dead textarea.Blink should be removed", cmd)
+	}
+	if !m.inputMode {
+		t.Fatal("expected inputMode=true")
+	}
+	if m.sel != (selection{}) {
+		t.Fatalf("enterInputMode must clear history selection, got %+v", m.sel)
+	}
+	if m.viewport.GetContent() != m.renderRecordsWithHighlight() {
+		t.Fatal("enterInputMode left stale selection highlight in viewport")
+	}
+
+	// Also verify EnterInputModeMsg returns nil cmd from normal mode.
+	m = m.exitInputMode()
+	r, cmd = m.Update(core.EnterInputModeMsg{})
+	m = r.(Model)
+	if cmd != nil {
+		t.Fatalf("EnterInputModeMsg returned non-nil cmd (%T)", cmd)
+	}
+	if !m.inputMode {
+		t.Fatal("EnterInputModeMsg must enter input mode")
+	}
+}
+
+func TestSubmitInputReusesExitCleanupAndClearsError(t *testing.T) {
+	stub := &stubTranslator{result: translator.TranslationResult{Translation: "ok"}}
+	m := New(core.AppState{}, core.NewService(stub), "", "auto", "zh", false, false, DefaultKeyMap(), DefaultTheme())
+	m, _ = mustUpdate(t, m, tea.WindowSizeMsg{Width: 40, Height: 14})
+	m, _ = mustUpdate(t, m, core.EnterInputModeMsg{})
+
+	// Put the input mode into a dirty state: multi-line height, active
+	// inputSelecting flag, and an active error panel.
+	m.Error = "previous provider error"
+	m = m.syncInputLayout()
+	m = m.recalcViewportHeight()
+	m.textArea.SetValue("line1\nline2\nline3")
+	m = m.syncInputLayout()
+	m = m.recalcViewportHeight()
+	m.inputSelecting = true
+	if m.textArea.Height() <= minInputTextAreaHeight {
+		t.Fatalf("precondition: expected multi-line textarea height > %d, got %d", minInputTextAreaHeight, m.textArea.Height())
+	}
+
+	m, cmd := mustUpdate(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("SubmitInput must return translation command")
+	}
+	if m.inputMode {
+		t.Error("SubmitInput must exit input mode")
+	}
+	if m.inputSelecting {
+		t.Error("SubmitInput must clear inputSelecting via exitInputMode")
+	}
+	if m.textArea.Value() != "" {
+		t.Errorf("SubmitInput must clear textarea value, got %q", m.textArea.Value())
+	}
+	if got := m.textArea.Height(); got != minInputTextAreaHeight {
+		t.Errorf("SubmitInput must reset textarea height to %d, got %d", minInputTextAreaHeight, got)
+	}
+	if m.Error != "" {
+		t.Errorf("SubmitInput must clear previous Error, got %q", m.Error)
+	}
+	if !m.Loading {
+		t.Error("SubmitInput must set Loading=true")
+	}
+	if got := lipgloss.Height(m.renderView()); got != m.terminalHeight {
+		t.Errorf("view height after SubmitInput = %d, want %d", got, m.terminalHeight)
+	}
+	resMsg, ok := cmd().(core.TranslationResultMsg)
+	if !ok {
+		t.Fatalf("SubmitInput cmd did not return TranslationResultMsg")
+	}
+	if resMsg.Seq != 1 || resMsg.RequestID == "" {
+		t.Errorf("SubmitInput result = %+v, want Seq=1 and non-empty RequestID", resMsg)
+	}
+}
+
+func TestZeroHeightViewportOmitsPhantomRowAndAlignsInputOrigin(t *testing.T) {
+	t.Run("input mode with zero history height", func(t *testing.T) {
+		// Default theme: header(1) + inputPanel(1 text + 2 border = 3) + statusBar(1) = 5.
+		// At terminal height 5, historyViewportHeight() clamps to 0.
+		m := newSizedInputModel(t, 40, 5)
+		if got := m.viewport.Height(); got != 0 {
+			t.Fatalf("precondition: viewport height = %d, want 0", got)
+		}
+
+		rendered := m.renderView()
+		if got, want := lipgloss.Height(rendered), 5; got != want {
+			t.Fatalf("rendered height = %d, want %d (phantom empty viewport row inserted)\n%s", got, want, rendered)
+		}
+
+		_, originY := m.inputTextAreaOrigin()
+		lines := strings.Split(rendered, "\n")
+		if originY < 0 || originY >= len(lines) {
+			t.Fatalf("inputTextAreaOrigin Y=%d out of rendered bounds %d", originY, len(lines))
+		}
+		if !strings.Contains(stripAnsi(lines[originY]), "> ") {
+			t.Fatalf("rendered line at originY=%d is %q, expected textarea prompt \"> \" (all lines: %q)",
+				originY, stripAnsi(lines[originY]), lines)
+		}
+
+		view := m.View()
+		if view.Cursor == nil {
+			t.Fatal("expected non-nil cursor in input mode")
+		}
+		if view.Cursor.Position.Y != originY {
+			t.Errorf("cursor Y = %d, want inputTextAreaOrigin Y = %d", view.Cursor.Position.Y, originY)
+		}
+	})
+
+	t.Run("normal mode with error filling terminal", func(t *testing.T) {
+		m := newDynamicTestModel(t)
+		m.Error = "boom"
+		// header(1) + errorPanel(3) + statusBar(1) = 5 -> viewport height = 0.
+		m = m.handleWindowSize(tea.WindowSizeMsg{Width: 40, Height: 5})
+		m = m.recalcViewportHeight()
+		if got := m.viewport.Height(); got != 0 {
+			t.Fatalf("precondition: viewport height = %d, want 0", got)
+		}
+		if got, want := lipgloss.Height(m.renderView()), 5; got != want {
+			t.Fatalf("rendered height = %d, want %d (phantom empty viewport row inserted)", got, want)
+		}
+	})
 }
 
 func TestInputTerminalPastePreservesUnicodeText(t *testing.T) {
