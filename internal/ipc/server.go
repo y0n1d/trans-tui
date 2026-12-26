@@ -10,8 +10,13 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 )
+
+// ErrServerAlreadyRunning is returned by Listen when another server instance
+// holds the exclusive flock for the socket path.
+var ErrServerAlreadyRunning = errors.New("ipc server already running")
 
 type Handler func(ctx context.Context, req Request) Response
 
@@ -54,6 +59,10 @@ type Server struct {
 	socketPath string
 	handler    Handler
 	listener   net.Listener
+	lockFile   *os.File
+	ownsSocket bool
+	stopWatch  chan struct{}
+	cleaned    bool
 	mu         sync.Mutex
 
 	// connDeadline overrides defaultConnDeadline when non-zero (tests).
@@ -67,32 +76,65 @@ func NewServer(socketPath string, handler Handler) *Server {
 	}
 }
 
-// Listen binds the unix socket. The whole startup sequence — socket directory
-// creation, stale socket removal and net.Listen — runs synchronously so every
-// bind failure is returned to the caller before serving begins. Callers can
-// therefore observe "no socket exists" instead of discovering it later.
+// Listen acquires an exclusive non-blocking flock on <socketPath>.lock and
+// binds the unix socket. Only the lock holder may unlink a stale socket and
+// call net.Listen; if another instance already holds the lock, Listen returns
+// ErrServerAlreadyRunning without touching the existing socket.
+//
+// The lockfile itself is intentionally never unlinked so concurrent contenders
+// always synchronize on the same inode (standard Linux flock discipline).
 func (s *Server) Listen(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	if err := os.MkdirAll(filepath.Dir(s.socketPath), 0700); err != nil {
 		return fmt.Errorf("create socket directory: %w", err)
 	}
 
-	os.Remove(s.socketPath)
+	lockPath := s.socketPath + ".lock"
+	lockFile, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return fmt.Errorf("open socket lock: %w", err)
+	}
+	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = lockFile.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+			return ErrServerAlreadyRunning
+		}
+		return fmt.Errorf("lock socket: %w", err)
+	}
+
+	// Only the exclusive lock holder may remove a stale socket file.
+	_ = os.Remove(s.socketPath)
 
 	ln, err := net.Listen("unix", s.socketPath)
 	if err != nil {
+		_ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
+		_ = lockFile.Close()
 		return fmt.Errorf("listen on socket: %w", err)
 	}
 
+	// Disable automatic unlink on listener close so cleanup() is the single
+	// place that unlinks s.socketPath, strictly while still holding lockFile.
+	if uln, ok := ln.(*net.UnixListener); ok {
+		uln.SetUnlinkOnClose(false)
+	}
+
+	stopWatch := make(chan struct{})
 	s.mu.Lock()
 	s.listener = ln
+	s.lockFile = lockFile
+	s.ownsSocket = true
+	s.stopWatch = stopWatch
+	s.cleaned = false
 	s.mu.Unlock()
 
 	go func() {
-		<-ctx.Done()
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if s.listener != nil {
-			s.listener.Close()
+		select {
+		case <-ctx.Done():
+			_ = s.cleanup()
+		case <-stopWatch:
 		}
 	}()
 
@@ -110,8 +152,12 @@ func (s *Server) Listen(ctx context.Context) error {
 func (s *Server) Serve(ctx context.Context) error {
 	s.mu.Lock()
 	ln := s.listener
+	cleaned := s.cleaned
 	s.mu.Unlock()
 	if ln == nil {
+		if cleaned {
+			return nil
+		}
 		return fmt.Errorf("serve without listener: call Listen first")
 	}
 
@@ -219,12 +265,41 @@ func (s *Server) handleConnection(ctx context.Context, conn net.Conn) {
 	}
 }
 
+// Close tears down the listener, unlinks the owned socket once while holding
+// the exclusive lock, and releases the lock file. Safe to call multiple times.
+func (s *Server) Close() error {
+	return s.cleanup()
+}
+
 func (s *Server) cleanup() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if s.cleaned {
+		return nil
+	}
+	s.cleaned = true
+
+	if s.stopWatch != nil {
+		close(s.stopWatch)
+		s.stopWatch = nil
+	}
+
+	var removeErr error
+	if s.ownsSocket {
+		s.ownsSocket = false
+		if err := os.Remove(s.socketPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			removeErr = err
+		}
+	}
 	if s.listener != nil {
-		s.listener.Close()
+		_ = s.listener.Close()
 		s.listener = nil
 	}
-	return os.Remove(s.socketPath)
+	if s.lockFile != nil {
+		_ = syscall.Flock(int(s.lockFile.Fd()), syscall.LOCK_UN)
+		_ = s.lockFile.Close()
+		s.lockFile = nil
+	}
+	return removeErr
 }

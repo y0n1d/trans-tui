@@ -78,9 +78,9 @@ func isAlive(socketPath string) bool {
 	return true
 }
 
-func cleanup(socketPath string) {
-	os.Remove(socketPath)
-}
+// serverAcquireTimeout bounds how long a concurrent launch waits when another
+// instance holds the socket flock while binding or shutting down.
+const serverAcquireTimeout = 2 * time.Second
 
 func generateID() string {
 	b := make([]byte, 16)
@@ -96,28 +96,17 @@ func IsRunning(cfg config.Config) bool {
 }
 
 func Run(text string, inputInitial, displayMode bool, cfg config.Config) {
-	socketPath := cfg.SocketPath
-
-	if isAlive(socketPath) {
-		runClient(socketPath, text, inputInitial, displayMode, cfg)
-		return
-	}
-
-	cleanup(socketPath)
-
-	runServer(text, inputInitial, displayMode, cfg)
-}
-
-// runClient is the CLI lifecycle around clientExchange: it wires the real
-// process streams in and turns a failed exchange into the historical
-// "Error: ..." stderr message with exit status 1. Everything else lives in
-// clientExchange so tests can exercise the real client path without
-// os.Exit.
-func runClient(socketPath, text string, inputInitial, displayMode bool, cfg config.Config) {
-	if err := clientExchange(os.Stdout, socketPath, text, inputInitial, displayMode, cfg); err != nil {
+	if err := run(os.Stdout, text, inputInitial, displayMode, cfg); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+func run(stdout io.Writer, text string, inputInitial, displayMode bool, cfg config.Config) error {
+	if isAlive(cfg.SocketPath) {
+		return clientExchange(stdout, cfg.SocketPath, text, inputInitial, displayMode, cfg)
+	}
+	return runServer(stdout, text, inputInitial, displayMode, cfg)
 }
 
 // clientExchange performs the whole client-side conversation with an already
@@ -150,13 +139,19 @@ func clientExchange(stdout io.Writer, socketPath, text string, inputInitial, dis
 
 	if inputInitial {
 		reqID := generateID()
-		_, err := ipc.SendRequest(socketPath, ipc.Request{
+		resp, err := ipc.SendRequest(socketPath, ipc.Request{
 			Version:   ipc.ProtocolVersion,
 			Type:      ipc.TypeEnterInputMode,
 			RequestID: reqID,
 		})
 		if err != nil {
 			return err
+		}
+		if !resp.OK {
+			if resp.Error != "" {
+				return errors.New(resp.Error)
+			}
+			return errors.New("server rejected enter_input_mode request")
 		}
 		return nil
 	}
@@ -209,6 +204,20 @@ func clientExchange(stdout io.Writer, socketPath, text string, inputInitial, dis
 	return nil
 }
 
+func sendIPCMsg(ctx context.Context, ipcCh chan<- tea.Msg, msg tea.Msg) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	default:
+	}
+	select {
+	case ipcCh <- msg:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
 func newIPCHandler(cfg config.Config, svc *core.Service, ipcCh chan<- tea.Msg) func(context.Context, ipc.Request) ipc.Response {
 	return func(ctx context.Context, req ipc.Request) ipc.Response {
 		if req.Type == ipc.TypeStatus {
@@ -222,7 +231,14 @@ func newIPCHandler(cfg config.Config, svc *core.Service, ipcCh chan<- tea.Msg) f
 		}
 
 		if req.Type == ipc.TypeEnterInputMode {
-			ipcCh <- core.EnterInputModeMsg{}
+			if !sendIPCMsg(ctx, ipcCh, core.EnterInputModeMsg{}) {
+				return ipc.Response{
+					Version:   ipc.ProtocolVersion,
+					RequestID: req.RequestID,
+					OK:        false,
+					Error:     ctx.Err().Error(),
+				}
+			}
 			return ipc.Response{
 				Version:   ipc.ProtocolVersion,
 				RequestID: req.RequestID,
@@ -231,9 +247,16 @@ func newIPCHandler(cfg config.Config, svc *core.Service, ipcCh chan<- tea.Msg) f
 		}
 
 		if req.Type == ipc.TypeDisplayText {
-			ipcCh <- core.DisplayTextMsg{
+			if !sendIPCMsg(ctx, ipcCh, core.DisplayTextMsg{
 				RequestID: req.RequestID,
 				Text:      req.Text,
+			}) {
+				return ipc.Response{
+					Version:   ipc.ProtocolVersion,
+					RequestID: req.RequestID,
+					OK:        false,
+					Error:     ctx.Err().Error(),
+				}
 			}
 			return ipc.Response{
 				Version:   ipc.ProtocolVersion,
@@ -242,23 +265,60 @@ func newIPCHandler(cfg config.Config, svc *core.Service, ipcCh chan<- tea.Msg) f
 			}
 		}
 
-		// Raise the TUI's Loading indicator before the translation runs:
-		// this handler executes outside the Bubble Tea model, so the model
-		// only learns of the translation from ipcCh. The started message is
-		// pushed synchronously before Translate and the result/error message
-		// after it, both on the same channel, so the model always observes
-		// "started" before the outcome.
-		ipcCh <- core.TranslationStartedMsg{RequestID: req.RequestID}
-		result, err := svc.Translate(ctx, translator.TranslationRequest{
+		if err := ctx.Err(); err != nil {
+			return ipc.Response{
+				Version:   ipc.ProtocolVersion,
+				RequestID: req.RequestID,
+				OK:        false,
+				Error:     err.Error(),
+			}
+		}
+
+		// Raise the TUI's Loading indicator and emit the outcome under Service's
+		// latest-wins lock so TranslationStartedMsg cannot reorder ahead of a
+		// superseding request and a late completion cannot clear a newer
+		// request's Loading state.
+		result, err := svc.TranslateWithHooks(ctx, translator.TranslationRequest{
 			Text:       req.Text,
 			SourceLang: req.SourceLang,
 			TargetLang: req.TargetLang,
+		}, core.TranslateHooks{
+			OnStart: func() {
+				sendIPCMsg(ctx, ipcCh, core.TranslationStartedMsg{RequestID: req.RequestID})
+			},
+			OnFinish: func(result translator.TranslationResult, err error, current bool) {
+				if !current {
+					return
+				}
+				if err != nil {
+					// A superseded request must not reach the TUI as an error:
+					// the newer request owns Loading, the error panel and
+					// LastFailed. Only the still-waiting client of this
+					// (cancelled) request learns what happened to it.
+					if errors.Is(err, core.ErrSuperseded) {
+						return
+					}
+					sendIPCMsg(ctx, ipcCh, core.TranslationErrorMsg{
+						RequestID:  req.RequestID,
+						Source:     req.Text,
+						Error:      err.Error(),
+						SourceLang: req.SourceLang,
+						TargetLang: req.TargetLang,
+					})
+					return
+				}
+				sendIPCMsg(ctx, ipcCh, core.TranslationResultMsg{
+					RequestID:   req.RequestID,
+					Source:      req.Text,
+					Translation: result.Translation,
+					SourceLang:  req.SourceLang,
+					TargetLang:  result.TargetLang,
+					Provider:    result.Provider,
+					Model:       result.Model,
+				})
+			},
 		})
 		if err != nil {
-			// A superseded request must not reach the TUI as an error: the
-			// newer request is still running and owns Loading, the error
-			// panel and LastFailed. Only the still-waiting client of this
-			// (cancelled) request learns what happened to it.
 			if errors.Is(err, core.ErrSuperseded) {
 				return ipc.Response{
 					Version:   ipc.ProtocolVersion,
@@ -267,28 +327,12 @@ func newIPCHandler(cfg config.Config, svc *core.Service, ipcCh chan<- tea.Msg) f
 					Error:     core.ErrSuperseded.Error(),
 				}
 			}
-			ipcCh <- core.TranslationErrorMsg{
-				RequestID:  req.RequestID,
-				Source:     req.Text,
-				Error:      err.Error(),
-				SourceLang: req.SourceLang,
-				TargetLang: req.TargetLang,
-			}
 			return ipc.Response{
 				Version:   ipc.ProtocolVersion,
 				RequestID: req.RequestID,
 				OK:        false,
 				Error:     err.Error(),
 			}
-		}
-		ipcCh <- core.TranslationResultMsg{
-			RequestID:   req.RequestID,
-			Source:      req.Text,
-			Translation: result.Translation,
-			SourceLang:  req.SourceLang,
-			TargetLang:  result.TargetLang,
-			Provider:    result.Provider,
-			Model:       result.Model,
 		}
 		return ipc.Response{
 			Version:     ipc.ProtocolVersion,
@@ -308,23 +352,70 @@ func newIPCHandler(cfg config.Config, svc *core.Service, ipcCh chan<- tea.Msg) f
 // cancelled — the normal shutdown path — so a spontaneous return is reported
 // instead of silently dropped.
 func startIPCServer(ctx context.Context, socketPath string, handler ipc.Handler) error {
+	_, err := startIPCServerWait(ctx, socketPath, handler)
+	return err
+}
+
+func startIPCServerWait(ctx context.Context, socketPath string, handler ipc.Handler) (<-chan struct{}, error) {
 	server := ipc.NewServer(socketPath, handler)
 	if err := server.Listen(ctx); err != nil {
-		return err
+		return nil, err
 	}
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		if err := server.Serve(ctx); err != nil && ctx.Err() == nil {
 			fmt.Fprintf(os.Stderr, "Error: IPC server stopped: %v\n", err)
 		}
 	}()
-	return nil
+	return done, nil
 }
 
-func runServer(text string, inputInitial, displayMode bool, cfg config.Config) {
+// acquireIPCServer attempts to become the single IPC server for socketPath.
+// If another instance already holds the socket flock (ErrServerAlreadyRunning),
+// it briefly waits for either that server's socket to become connectable
+// (becameServer=false, so the caller proceeds as a client) or the lock to be
+// released (becameServer=true, if the previous owner was shutting down).
+func acquireIPCServer(ctx context.Context, socketPath string, handler ipc.Handler, timeout time.Duration) (<-chan struct{}, bool, error) {
+	if isAlive(socketPath) {
+		return nil, false, nil
+	}
+
+	srvDone, err := startIPCServerWait(ctx, socketPath, handler)
+	if err == nil {
+		return srvDone, true, nil
+	}
+	if !errors.Is(err, ipc.ErrServerAlreadyRunning) {
+		return nil, false, err
+	}
+
+	deadline := time.Now().Add(timeout)
+	for {
+		if isAlive(socketPath) {
+			return nil, false, nil
+		}
+		srvDone, err = startIPCServerWait(ctx, socketPath, handler)
+		if err == nil {
+			return srvDone, true, nil
+		}
+		if !errors.Is(err, ipc.ErrServerAlreadyRunning) {
+			return nil, false, err
+		}
+		if time.Now().After(deadline) {
+			return nil, false, fmt.Errorf("%w (socket did not become ready within %v)", ipc.ErrServerAlreadyRunning, timeout)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, false, ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+func runServer(stdout io.Writer, text string, inputInitial, displayMode bool, cfg config.Config) error {
 	prov, err := newProvider(cfg)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
+		return err
 	}
 	svc := core.NewService(prov)
 
@@ -334,10 +425,10 @@ func runServer(text string, inputInitial, displayMode bool, cfg config.Config) {
 
 	// SIGINT, SIGTERM and SIGHUP all mean "shut down", and this context is
 	// the single owner of that decision: it tears down the IPC server and
-	// removes the socket. SIGHUP is in the set because the process outlives
-	// its terminal in normal use (launched from a compositor keybinding), so
-	// a hangup must not kill it without removing the socket — a stale socket
-	// path makes every later launch see a zombie server.
+	// releases the socket/lock. SIGHUP is in the set because the process
+	// outlives its terminal in normal use (launched from a compositor
+	// keybinding), so a hangup must not kill it without removing the socket —
+	// a stale socket path makes every later launch see a zombie server.
 	//
 	// Bubble Tea's own signal handler is disabled below (WithoutSignalHandler)
 	// precisely so this is the only one. Two handlers racing is a deadlock,
@@ -349,12 +440,21 @@ func runServer(text string, inputInitial, displayMode bool, cfg config.Config) {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer cancel()
 
-	if err := startIPCServer(ctx, cfg.SocketPath, handler); err != nil {
+	srvDone, becameServer, err := acquireIPCServer(ctx, cfg.SocketPath, handler, serverAcquireTimeout)
+	if err != nil {
 		// Fail before the TUI starts: without a listening socket the TUI
 		// would run while launchers and second invocations see no server.
-		fmt.Fprintf(os.Stderr, "Error: IPC server: %v\n", err)
-		os.Exit(1)
+		return fmt.Errorf("IPC server: %w", err)
 	}
+	if !becameServer {
+		// Another instance won the startup race and is now accepting requests.
+		cancel()
+		return clientExchange(stdout, cfg.SocketPath, text, inputInitial, displayMode, cfg)
+	}
+	defer func() {
+		cancel()
+		<-srvDone
+	}()
 
 	initialState := core.AppState{}
 
@@ -370,20 +470,31 @@ func runServer(text string, inputInitial, displayMode bool, cfg config.Config) {
 	// can deadlock shutdown (see the comment on the NotifyContext).
 	p := tea.NewProgram(tuiModel, tea.WithoutSignalHandler())
 
+	pumpDone := make(chan struct{})
+	defer close(pumpDone)
+
 	go func() {
-		for msg := range ipcCh {
-			p.Send(msg)
+		for {
+			select {
+			case msg := <-ipcCh:
+				p.Send(msg)
+			case <-pumpDone:
+				return
+			}
 		}
 	}()
 
-	// One shutdown path for every signal in the NotifyContext set: remove the
-	// socket first, then end p.Run. With bubbletea's signal handler disabled a
-	// signal is the only thing that takes this path, so p.Quit() cannot race
-	// another sender. Quit is a no-op if the program has already exited.
+	// One shutdown path for every signal in the NotifyContext set: ctx
+	// cancellation triggers IPC server cleanup (unlinking the socket while
+	// holding the flock) and ends p.Run. With bubbletea's signal handler
+	// disabled a signal is the only thing that takes this path, so p.Quit()
+	// cannot race another sender.
 	go func() {
-		<-ctx.Done()
-		cleanup(cfg.SocketPath)
-		p.Quit()
+		select {
+		case <-ctx.Done():
+			p.Quit()
+		case <-pumpDone:
+		}
 	}()
 
 	// The initial translation is not sent from here anymore: the TUI schedules
@@ -393,9 +504,7 @@ func runServer(text string, inputInitial, displayMode bool, cfg config.Config) {
 	// initial resize message.
 
 	if _, err := p.Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
+		return err
 	}
-
-	cleanup(cfg.SocketPath)
+	return nil
 }

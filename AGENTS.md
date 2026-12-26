@@ -9,7 +9,7 @@ Dependency directions (verified with `go list`, keep them this way):
 - `internal/translator` defines the `Translator` interface (`translator.Translator`) and the provider implementations. It imports nothing from this repo.
 - `internal/ocr` defines `OCRProvider` (Baidu only). Also a leaf package.
 - `internal/core` owns domain types (`AppState`, `Service`, the plain-struct event messages in `events.go`) and language detection. It imports `internal/translator` (`core.NewService` takes a `translator.Translator`). It must not import `bubbletea` or any UI framework — the event message structs are deliberately framework-free so `ui/tui` can use them as Tea messages.
-- `ui/tui` is the Bubble Tea UI. Depends on `core` and `translator` types; must not import `internal/ipc`. TUI ↔ backend communication goes through `core` event messages only.
+- `ui/tui` is the Bubble Tea UI. Depends on `config`, `core`, and `translator`; must not import `internal/ipc`. TUI ↔ backend communication goes through `core` event messages only.
 - `internal/runtime` is the only package that wires everything: config → provider → service → IPC server → TUI. It imports `config`, `core`, `ipc`, `translator`, `ui/tui`, and bubbletea.
 
 Bubble Tea **v2**: import path is `charm.land/bubbletea/v2` (likewise `bubbles/v2`, `lipgloss/v2`) — not `github.com/charmbracelet/bubbletea`. Go 1.27.1.
@@ -51,10 +51,6 @@ go build -o trans-ocr ./cmd/trans-ocr
 ```
 
 No Makefile, no CI workflows, no linter config — `go test ./...` + `go vet ./...` is the whole verification. Tests need no network or API keys (provider tests use `httptest`); full suite runs in ~10s.
-
-## Go Module
-
-`go.mod` pins `golang.org/x/sync` → v0.15.0 and `golang.org/x/sys` → v0.46.0 via `replace` directives. Do not remove these without checking for compatibility issues.
 
 ## Project Layout
 

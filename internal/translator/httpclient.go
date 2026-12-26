@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"time"
+	"unicode/utf8"
 )
 
 // maxResponseBody bounds how much of a provider response is read. A
@@ -33,13 +34,24 @@ func readBody(r io.Reader) ([]byte, error) {
 }
 
 // errorSnippet renders a response body for an error message: valid UTF-8 is
-// preferred, and the result is capped at maxErrorSnippet bytes so a large
-// error page cannot flood the error panel.
+// preserved without splitting multi-byte runes, and the result is capped at
+// maxErrorSnippet bytes so a large error page cannot flood the error panel.
 func errorSnippet(body []byte) string {
-	if len(body) > maxErrorSnippet {
-		body = body[:maxErrorSnippet]
+	if len(body) <= maxErrorSnippet {
+		return string(body)
 	}
-	return string(body)
+	cut := maxErrorSnippet
+	if !utf8.RuneStart(body[cut]) {
+		minCut := max(0, cut-(utf8.UTFMax-1))
+		i := cut - 1
+		for i > minCut && !utf8.RuneStart(body[i]) {
+			i--
+		}
+		if utf8.RuneStart(body[i]) && !utf8.FullRune(body[i:cut]) {
+			cut = i
+		}
+	}
+	return string(body[:cut])
 }
 
 // newHTTPClient builds the HTTP client used by the translator providers.

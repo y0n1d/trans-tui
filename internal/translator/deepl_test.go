@@ -469,6 +469,63 @@ func TestDeepL_TargetLangUpperCase(t *testing.T) {
 	}
 }
 
+func TestDeepL_TargetLangNormalization(t *testing.T) {
+	cases := []struct {
+		name       string
+		sourceLang string
+		targetLang string
+		wantSource string
+		wantTarget string
+	}{
+		{name: "lowercase bare en maps to EN-US", sourceLang: "zh", targetLang: "en", wantSource: "ZH", wantTarget: "EN-US"},
+		{name: "uppercase bare EN maps to EN-US", sourceLang: "auto", targetLang: "EN", wantSource: "", wantTarget: "EN-US"},
+		{name: "explicit en-gb preserved", sourceLang: "zh", targetLang: "en-gb", wantSource: "ZH", wantTarget: "EN-GB"},
+		{name: "explicit EN-GB preserved", sourceLang: "zh", targetLang: "EN-GB", wantSource: "ZH", wantTarget: "EN-GB"},
+		{name: "explicit en-us preserved", sourceLang: "zh", targetLang: "en-us", wantSource: "ZH", wantTarget: "EN-US"},
+		{name: "explicit EN-US preserved", sourceLang: "zh", targetLang: "EN-US", wantSource: "ZH", wantTarget: "EN-US"},
+		{name: "source en stays EN while target zh becomes ZH", sourceLang: "en", targetLang: "zh", wantSource: "EN", wantTarget: "ZH"},
+		{name: "other target lang preserved", sourceLang: "auto", targetLang: "pt-br", wantSource: "", wantTarget: "PT-BR"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var receivedReq deeplRequest
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if err := json.NewDecoder(r.Body).Decode(&receivedReq); err != nil {
+					t.Errorf("decode request: %v", err)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				json.NewEncoder(w).Encode(deeplResponse{
+					Translations: []deeplTranslation{{Text: "ok"}},
+				})
+			}))
+			defer server.Close()
+
+			provider := &DeepLProvider{
+				baseURL:   server.URL,
+				apiKeyEnv: "DEEPL_TEST_KEY",
+				client:    &http.Client{Timeout: 5 * time.Second},
+			}
+			t.Setenv("DEEPL_TEST_KEY", "test-key")
+
+			if _, err := provider.Translate(context.Background(), TranslationRequest{
+				Text:       "你好",
+				SourceLang: tc.sourceLang,
+				TargetLang: tc.targetLang,
+			}); err != nil {
+				t.Fatalf("Translate: %v", err)
+			}
+
+			if receivedReq.TargetLang != tc.wantTarget {
+				t.Errorf("target_lang = %q, want %q", receivedReq.TargetLang, tc.wantTarget)
+			}
+			if receivedReq.SourceLang != tc.wantSource {
+				t.Errorf("source_lang = %q, want %q", receivedReq.SourceLang, tc.wantSource)
+			}
+		})
+	}
+}
+
 func TestDeepL_NoTranslationsResponse(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

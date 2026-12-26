@@ -62,6 +62,19 @@ type deeplInfraErrorResponse struct {
 	} `json:"error"`
 }
 
+// normalizeDeepLTargetLang normalizes a target language code for DeepL's
+// /v2/translate API. DeepL deprecated bare "EN" as a target_lang (requiring a
+// regional variant), so "en"/"EN" (including what core.ResolveTargetLang
+// produces for "auto" on Chinese text) maps to "EN-US", while explicit variants
+// like "EN-GB", "EN-US", and all other language codes are preserved.
+func normalizeDeepLTargetLang(lang string) string {
+	upper := strings.ToUpper(strings.TrimSpace(lang))
+	if upper == "EN" {
+		return "EN-US"
+	}
+	return upper
+}
+
 func (p *DeepLProvider) Translate(ctx context.Context, req TranslationRequest) (TranslationResult, error) {
 	apiKey := os.Getenv(p.apiKeyEnv)
 	if apiKey == "" {
@@ -70,7 +83,7 @@ func (p *DeepLProvider) Translate(ctx context.Context, req TranslationRequest) (
 
 	body := deeplRequest{
 		Text:       []string{req.Text},
-		TargetLang: strings.ToUpper(req.TargetLang),
+		TargetLang: normalizeDeepLTargetLang(req.TargetLang),
 	}
 	if req.SourceLang != "auto" && req.SourceLang != "" {
 		body.SourceLang = strings.ToUpper(req.SourceLang)
