@@ -24,7 +24,9 @@ func (m Model) renderView() string {
 	if th.HeaderEnabled {
 		sections = append(sections, m.renderHeader())
 	}
-	sections = append(sections, m.viewport.View())
+	if m.viewport.Height() > 0 {
+		sections = append(sections, m.viewport.View())
+	}
 
 	if m.inputMode {
 		sections = append(sections, m.renderInputPanel())

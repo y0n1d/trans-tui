@@ -3,8 +3,9 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
-	"time"
+	"sync/atomic"
 
 	"charm.land/bubbles/v2/textarea"
 	"charm.land/bubbles/v2/viewport"
@@ -14,6 +15,12 @@ import (
 	"github.com/y0n1d/trans-tui/internal/core"
 	"github.com/y0n1d/trans-tui/internal/translator"
 )
+
+var tuiRequestSeq atomic.Uint64
+
+func nextRequestID() string {
+	return fmt.Sprintf("tui-%d", tuiRequestSeq.Add(1))
+}
 
 type InitialTranslationMsg = core.InitialTranslationMsg
 type EnterInputModeMsg = core.EnterInputModeMsg
@@ -55,6 +62,8 @@ type Model struct {
 	clickPressed       bool
 	copyNoticeVisible  bool
 	copyNoticeID       int
+	ctx                context.Context
+	activeRequestID    string
 }
 
 // New builds the TUI model. theme comes from tui.NewTheme(config.Appearance)
@@ -85,6 +94,7 @@ func New(initial core.AppState, service *core.Service, text, sourceLang, targetL
 		theme:          theme,
 		selectedRecord: len(initial.Records) - 1,
 		clickRecord:    -1,
+		ctx:            context.Background(),
 	}
 
 	if inputInitial {
@@ -95,6 +105,25 @@ func New(initial core.AppState, service *core.Service, text, sourceLang, targetL
 	}
 
 	return m
+}
+
+// WithContext configures the base context used for TUI-initiated translations
+// (initial translation, manual input submit, and retry) so shutdown
+// cancellation terminates in-flight requests cleanly. A nil ctx falls back to
+// context.Background().
+func (m Model) WithContext(ctx context.Context) Model {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	m.ctx = ctx
+	return m
+}
+
+func (m Model) translationContext() context.Context {
+	if m.ctx != nil {
+		return m.ctx
+	}
+	return context.Background()
 }
 
 // WithNavigation configures record navigation behavior on the Model.
@@ -135,6 +164,12 @@ func newInputTextArea(theme Theme) textarea.Model {
 	ta.Placeholder = "Type text to translate..."
 	ta.ShowLineNumbers = false
 	ta.SetVirtualCursor(false) // Use the real terminal cursor.
+	// Disable Bubbles' built-in Ctrl+V paste binding: it deletes any active
+	// selection and shells out via atotto/clipboard (which falls back to X11
+	// xclip/xsel) to emit an unexported textarea.pasteMsg that Model.Update
+	// does not forward. Terminal bracketed paste (Ctrl+Shift+V -> tea.PasteMsg
+	// -> handleInputPaste) remains the single paste path.
+	ta.KeyMap.Paste.SetEnabled(false)
 
 	// DynamicHeight grows and shrinks with the textarea's own soft-wrapped
 	// visual rows. MinHeight=1 keeps an empty input to one row.
@@ -315,40 +350,7 @@ func (m Model) handleInitialTranslation() (Model, tea.Cmd) {
 	}
 	m.Loading = true
 	m = m.recalcViewportHeight()
-	text := m.lastText
-	srcLang := m.sourceLang
-	tgtLang := m.targetLang
-	return m, func() tea.Msg {
-		ctx := context.Background()
-		result, err := m.service.Translate(ctx, translator.TranslationRequest{
-			Text:       text,
-			SourceLang: srcLang,
-			TargetLang: tgtLang,
-		})
-		if err != nil {
-			// Superseded means a newer translation took over. That request
-			// owns Loading and the error panel now; surfacing this one would
-			// clear the spinner while the real request is still running and
-			// show a misleading red error.
-			if errors.Is(err, core.ErrSuperseded) {
-				return core.TranslationSupersededMsg{}
-			}
-			return core.TranslationErrorMsg{
-				Source:     text,
-				Error:      err.Error(),
-				SourceLang: srcLang,
-				TargetLang: tgtLang,
-			}
-		}
-		return core.TranslationResultMsg{
-			Source:      text,
-			Translation: result.Translation,
-			SourceLang:  srcLang,
-			TargetLang:  result.TargetLang,
-			Provider:    result.Provider,
-			Model:       result.Model,
-		}
-	}
+	return m.startTranslation(m.lastText, m.sourceLang, m.targetLang)
 }
 
 func newViewport(width, height int) viewport.Model {
@@ -545,10 +547,21 @@ func (m Model) mouseInHistoryViewport(mouse tea.Mouse) bool {
 		mouse.Y < m.headerHeight()+m.viewport.Height()
 }
 
+func (m Model) startTranslation(text, srcLang, tgtLang string) (Model, tea.Cmd) {
+	reqID := nextRequestID()
+	m.activeRequestID = reqID
+	return m, m.translateTextWithID(reqID, text, srcLang, tgtLang)
+}
+
 func (m Model) translateText(text, srcLang, tgtLang string) tea.Cmd {
+	return m.translateTextWithID(nextRequestID(), text, srcLang, tgtLang)
+}
+
+func (m Model) translateTextWithID(requestID, text, srcLang, tgtLang string) tea.Cmd {
+	ctx := m.translationContext()
+	svc := m.service
 	return func() tea.Msg {
-		ctx := context.Background()
-		result, err := m.service.Translate(ctx, translator.TranslationRequest{
+		result, err := svc.Translate(ctx, translator.TranslationRequest{
 			Text:       text,
 			SourceLang: srcLang,
 			TargetLang: tgtLang,
@@ -559,9 +572,10 @@ func (m Model) translateText(text, srcLang, tgtLang string) tea.Cmd {
 			// clear the spinner while the real request is still running and
 			// show a misleading red error.
 			if errors.Is(err, core.ErrSuperseded) {
-				return core.TranslationSupersededMsg{}
+				return core.TranslationSupersededMsg{RequestID: requestID}
 			}
 			return core.TranslationErrorMsg{
+				RequestID:  requestID,
 				Source:     text,
 				Error:      err.Error(),
 				SourceLang: srcLang,
@@ -569,13 +583,13 @@ func (m Model) translateText(text, srcLang, tgtLang string) tea.Cmd {
 			}
 		}
 		return core.TranslationResultMsg{
+			RequestID:   requestID,
 			Source:      text,
 			Translation: result.Translation,
 			SourceLang:  srcLang,
 			TargetLang:  result.TargetLang,
 			Provider:    result.Provider,
 			Model:       result.Model,
-			RequestID:   time.Now().Format("20060102150405.000000000"),
 		}
 	}
 }

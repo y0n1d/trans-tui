@@ -197,6 +197,130 @@ func TestCJKSelectionAutoCopy(t *testing.T) {
 	}
 }
 
+func TestCJKHalfCellDragAndClickHighlight(t *testing.T) {
+	records := []core.TranslationRecord{
+		{SourceLang: "zh", Source: "你好世界", TargetLang: "en", Translation: "Hello world"},
+		{SourceLang: "zh", Source: "第二条", TargetLang: "en", Translation: "Second"},
+	}
+
+	t.Run("drag from right half of wide char to left half of next copies and does not misclassify as click", func(t *testing.T) {
+		rec := &clipboardRecorder{}
+		model := clipboardModel(rec, records, 80)
+		model.selectedRecord = 1 // active on record 1; dragging inside record 0 must NOT switch active record
+
+		srcRow := firstSelectableRow(model)
+		row := model.semRows[srcRow]
+		screenY := srcRow + 1 // +1 for header
+
+		// "你好世界": '你' occupies cells [0, 1], '好' occupies [2, 3].
+		// Drag from right half of '你' (cell 1) to left half of '好' (cell 2).
+		m, _ := dragSelect(t, model, row.ScreenX0+1, screenY, row.ScreenX0+2, screenY)
+
+		if len(rec.writes) != 1 || rec.writes[0] != "你" {
+			t.Fatalf("copied = %q, want [你]", rec.writes)
+		}
+		if m.selectedRecord != 1 {
+			t.Errorf("selectedRecord = %d, want 1 (drag must not be misclassified as click)", m.selectedRecord)
+		}
+	})
+
+	t.Run("reverse drag from left half of next char to right half of previous copies wide char", func(t *testing.T) {
+		rec := &clipboardRecorder{}
+		model := clipboardModel(rec, records, 80)
+		srcRow := firstSelectableRow(model)
+		row := model.semRows[srcRow]
+		screenY := srcRow + 1
+
+		_, _ = dragSelect(t, model, row.ScreenX0+2, screenY, row.ScreenX0+1, screenY)
+		if len(rec.writes) != 1 || rec.writes[0] != "你" {
+			t.Fatalf("reverse half-cell copied = %q, want [你]", rec.writes)
+		}
+	})
+
+	t.Run("drag from right half of first char to right half of second copies both", func(t *testing.T) {
+		rec := &clipboardRecorder{}
+		model := clipboardModel(rec, records, 80)
+		srcRow := firstSelectableRow(model)
+		row := model.semRows[srcRow]
+		screenY := srcRow + 1
+
+		_, _ = dragSelect(t, model, row.ScreenX0+1, screenY, row.ScreenX0+3, screenY)
+		if len(rec.writes) != 1 || rec.writes[0] != "你好" {
+			t.Fatalf("half-cell span copied = %q, want [你好]", rec.writes)
+		}
+	})
+
+	t.Run("press on right half highlights wide char and plain release still selects card", func(t *testing.T) {
+		rec := &clipboardRecorder{}
+		model := clipboardModel(rec, records, 80)
+		model.selectedRecord = 1
+		before := model.viewport.View()
+
+		srcRow := firstSelectableRow(model)
+		row := model.semRows[srcRow]
+		screenY := srcRow + 1
+
+		r, _ := model.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: row.ScreenX0 + 1, Y: screenY})
+		m := r.(Model)
+		if m.viewport.View() == before {
+			t.Error("pressing on right half of CJK char must render selection highlight")
+		}
+
+		r, cmd := m.Update(tea.MouseReleaseMsg{Button: tea.MouseLeft, X: row.ScreenX0 + 1, Y: screenY})
+		m = r.(Model)
+		if cmd != nil {
+			t.Errorf("plain click on right half should not emit clipboard cmd")
+		}
+		if len(rec.writes) != 0 {
+			t.Errorf("plain click copied %q, want nothing", rec.writes)
+		}
+		if m.selectedRecord != 0 {
+			t.Errorf("plain click on record 0 should select record 0, got %d", m.selectedRecord)
+		}
+	})
+}
+
+func TestWindowSizeClearsActiveSelection(t *testing.T) {
+	rec := &clipboardRecorder{}
+	model := clipboardModel(rec, []core.TranslationRecord{
+		{SourceLang: "en", Source: "Hello World", TargetLang: "zh", Translation: "你好世界"},
+	}, 80)
+
+	srcRow := firstSelectableRow(model)
+	screenY := srcRow + 1
+
+	// Begin dragging in history without releasing.
+	r, _ := model.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: 2, Y: screenY})
+	m := r.(Model)
+	r, _ = m.Update(tea.MouseMotionMsg{Button: tea.MouseLeft, X: 7, Y: screenY})
+	m = r.(Model)
+	if !m.sel.selecting || !m.clickPressed {
+		t.Fatal("precondition: expected active drag selection and clickPressed")
+	}
+
+	// Resize mid-drag must clear stale selection anchors and click state.
+	r, _ = m.Update(tea.WindowSizeMsg{Width: 40, Height: 20})
+	m = r.(Model)
+	if m.sel != (selection{}) {
+		t.Fatalf("WindowSizeMsg must clear m.sel, got %+v", m.sel)
+	}
+	if m.clickPressed || m.clickRecord != -1 {
+		t.Fatalf("WindowSizeMsg must clear click tracking, got pressed=%v record=%d", m.clickPressed, m.clickRecord)
+	}
+
+	// Late motion/release after resize must not panic or copy stale selection.
+	r, _ = m.Update(tea.MouseMotionMsg{Button: tea.MouseLeft, X: 10, Y: screenY})
+	m = r.(Model)
+	r, cmd := m.Update(tea.MouseReleaseMsg{Button: tea.MouseLeft, X: 10, Y: screenY})
+	_ = r.(Model)
+	if cmd != nil {
+		t.Fatal("late release after resize must not emit a copy command")
+	}
+	if len(rec.writes) != 0 {
+		t.Fatalf("late release after resize copied %q, want nothing", rec.writes)
+	}
+}
+
 func TestCopyFailureDoesNotBreakUI(t *testing.T) {
 	rec := &clipboardRecorder{err: errors.New("stderr closed")}
 	model := clipboardModel(rec, []core.TranslationRecord{
