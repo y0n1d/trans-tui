@@ -30,6 +30,30 @@ type DeepLConfig struct {
 	BaseURL string `toml:"base_url"`
 }
 
+// CommandConfig configures a local translation provider invoked via an
+// external command (argv list executed directly without a shell).
+type CommandConfig struct {
+	Command []string `toml:"command"`
+	Model   string   `toml:"model"`
+}
+
+// FallbackProviderConfig configures an optional fallback translation provider
+// used when the primary provider fails with a retryable/network error.
+// An empty Type disables fallback.
+type FallbackProviderConfig struct {
+	Type           string               `toml:"type"`
+	APIKeyEnv      string               `toml:"api_key_env"`
+	Timeout        int                  `toml:"timeout"`
+	Proxy          bool                 `toml:"proxy"`
+	OpenAI         OpenAIConfig         `toml:"openai"`
+	Google         GoogleConfig         `toml:"google"`
+	DeepL          DeepLConfig          `toml:"deepl"`
+	LibreTranslate LibreTranslateConfig `toml:"libretranslate"`
+	Command        CommandConfig        `toml:"command"`
+
+	explicitEmptyAPIKeyEnv bool
+}
+
 type ProviderConfig struct {
 	Type      string `toml:"type"`
 	APIKeyEnv string `toml:"api_key_env"`
@@ -44,11 +68,15 @@ type ProviderConfig struct {
 	//
 	// Part of the config fingerprint: it changes the network egress of the
 	// running server, so client and server must agree on it.
-	Proxy          bool                 `toml:"proxy"`
-	OpenAI         OpenAIConfig         `toml:"openai"`
-	Google         GoogleConfig         `toml:"google"`
-	DeepL          DeepLConfig          `toml:"deepl"`
-	LibreTranslate LibreTranslateConfig `toml:"libretranslate"`
+	Proxy          bool                   `toml:"proxy"`
+	OpenAI         OpenAIConfig           `toml:"openai"`
+	Google         GoogleConfig           `toml:"google"`
+	DeepL          DeepLConfig            `toml:"deepl"`
+	LibreTranslate LibreTranslateConfig   `toml:"libretranslate"`
+	Command        CommandConfig          `toml:"command"`
+	Fallback       FallbackProviderConfig `toml:"fallback"`
+
+	explicitEmptyAPIKeyEnv bool
 }
 
 type TranslationConfig struct {
@@ -392,6 +420,11 @@ func DefaultConfig() Config {
 			// true = Go's environment proxy (HTTP_PROXY/HTTPS_PROXY/NO_PROXY);
 			// direct connection when no proxy variables are set.
 			Proxy: true,
+			// Fallback is disabled by default (Type == ""), while its Proxy
+			// default matches the primary provider when enabled.
+			Fallback: FallbackProviderConfig{
+				Proxy: true,
+			},
 		},
 		Translation: TranslationConfig{
 			SourceLang: "auto",
@@ -415,13 +448,14 @@ const defaultConfigTemplate = `# trans-tui default configuration
 # API keys are never stored in this file — only the environment variable name.
 
 [provider]
-# Provider type: "openai-compatible", "google", "deepl", or "libretranslate"
+# Provider type: "openai-compatible", "google", "deepl", "libretranslate", or "command"
 type = "openai-compatible"
 
 # Name of the environment variable containing the API key.
 # Left commented so the value follows provider.type: a concrete
 # OPENAI_API_KEY here would be inherited verbatim after switching type, and
 # the OpenAI key would be sent to Google or DeepL.
+# Set api_key_env = "" explicitly for a keyless local openai-compatible server.
 # api_key_env = "OPENAI_API_KEY"
 
 # Request timeout in seconds
@@ -436,10 +470,11 @@ timeout = 30
 proxy = true
 
 # api_key_env defaults per provider type when omitted:
-#   openai-compatible → OPENAI_API_KEY
+#   openai-compatible → OPENAI_API_KEY (or set api_key_env = "" for keyless local endpoints)
 #   google            → GOOGLE_TRANSLATE_API_KEY
 #   deepl             → DEEPL_API_KEY
 #   libretranslate    → unset (optional)
+#   command           → unused
 
 [provider.openai]
 base_url = "https://api.openai.com/v1"
@@ -456,6 +491,37 @@ model = "gpt-4o-mini"
 # [provider.libretranslate]
 # base_url = "http://localhost:5000"
 # api_key_env = ""
+
+# [provider.command]
+# Local command provider (argv list, executed directly without a shell).
+# Source text is piped to stdin; TRANS_SOURCE_LANG and TRANS_TARGET_LANG are
+# passed in the environment; translated text is read from stdout. Leading "~/"
+# is expanded to your home directory. See contrib/argos-translate.sh.
+# command = ["~/.local/bin/argos-translate.sh"]
+# model = "argos"
+
+# [provider.fallback]
+# Optional fallback provider used automatically when the primary provider
+# fails due to network, timeout, or transient server errors (e.g. offline).
+# Leave type unset (or commented out) to disable fallback.
+# type = "command"
+# timeout = 30
+# proxy = false
+#
+# [provider.fallback.command]
+# command = ["~/.local/bin/argos-translate.sh"]
+# model = "argos"
+#
+# Or fall back to a keyless local OpenAI-compatible server (e.g. Ollama):
+# [provider.fallback]
+# type = "openai-compatible"
+# api_key_env = ""
+# timeout = 30
+# proxy = false
+#
+# [provider.fallback.openai]
+# base_url = "http://127.0.0.1:11434/v1"
+# model = "qwen2.5:3b"
 
 [translation]
 # Source language ("auto" = detect automatically)
@@ -680,6 +746,7 @@ func Load(path string) (Config, error) {
 		return Config{}, err
 	}
 	resetProviderDefaultsForReplacedType(&cfg, md)
+	markExplicitEmptyOpenAIAPIKeyEnv(&cfg, md)
 	clearInheritedLibreTranslateKeyOnExplicitEmpty(&cfg, md)
 	cfg.Normalize()
 	if err := cfg.Validate(); err != nil {
@@ -711,29 +778,52 @@ func resetProviderDefaultsForReplacedType(cfg *Config, md toml.MetaData) {
 	}
 }
 
-// clearInheritedLibreTranslateKeyOnExplicitEmpty honours an explicit empty
-// api_key_env in [provider.libretranslate].
+// markExplicitEmptyOpenAIAPIKeyEnv records when the TOML file explicitly sets
+// api_key_env = "" for an openai-compatible provider (primary or fallback).
 //
-// Normalize inherits the top-level api_key_env into the LibreTranslate
+// Normalize defaults an empty api_key_env to OPENAI_API_KEY so configs that
+// omit the field remain backwards-compatible, and cannot distinguish "omitted"
+// from "explicitly set to the empty string" on its own. An explicit empty
+// string is how a user configures a keyless local OpenAI-compatible server
+// (e.g. Ollama or llama.cpp), so Load records that intent from the decoded
+// metadata before Normalize runs.
+func markExplicitEmptyOpenAIAPIKeyEnv(cfg *Config, md toml.MetaData) {
+	if cfg.Provider.Type == "openai-compatible" &&
+		definesKey(md, "provider", "api_key_env") &&
+		cfg.Provider.APIKeyEnv == "" {
+		cfg.Provider.explicitEmptyAPIKeyEnv = true
+	}
+	if cfg.Provider.Fallback.Type == "openai-compatible" &&
+		definesKey(md, "provider", "fallback", "api_key_env") &&
+		cfg.Provider.Fallback.APIKeyEnv == "" {
+		cfg.Provider.Fallback.explicitEmptyAPIKeyEnv = true
+	}
+}
+
+// clearInheritedLibreTranslateKeyOnExplicitEmpty honours an explicit empty
+// api_key_env in [provider.libretranslate] and [provider.fallback.libretranslate].
+//
+// Normalize inherits the provider's api_key_env into the LibreTranslate
 // sub-section when the sub-section leaves it empty, because a self-hosted
 // instance usually has no key of its own. That rule cannot distinguish
 // "omitted" from "explicitly set to the empty string", and the latter is how
 // a user says "this instance needs no key". Without this step the inherited
-// top-level name would win and a key meant for another provider would be sent
-// to a keyless instance.
+// provider-level name would win and a key meant for another provider would be
+// sent to a keyless instance.
 //
 // Only Load can see the difference (through the decoded metadata), so it
-// neutralizes the top-level value before Normalize runs; Normalize itself
+// neutralizes the provider-level value before Normalize runs; Normalize itself
 // stays the single place that fills defaults.
 func clearInheritedLibreTranslateKeyOnExplicitEmpty(cfg *Config, md toml.MetaData) {
-	if cfg.Provider.Type != "libretranslate" {
-		return
-	}
-	if !definesKey(md, "provider", "libretranslate", "api_key_env") {
-		return
-	}
-	if cfg.Provider.LibreTranslate.APIKeyEnv == "" {
+	if cfg.Provider.Type == "libretranslate" &&
+		definesKey(md, "provider", "libretranslate", "api_key_env") &&
+		cfg.Provider.LibreTranslate.APIKeyEnv == "" {
 		cfg.Provider.APIKeyEnv = ""
+	}
+	if cfg.Provider.Fallback.Type == "libretranslate" &&
+		definesKey(md, "provider", "fallback", "libretranslate", "api_key_env") &&
+		cfg.Provider.Fallback.LibreTranslate.APIKeyEnv == "" {
+		cfg.Provider.Fallback.APIKeyEnv = ""
 	}
 }
 
@@ -818,52 +908,100 @@ func (c *Config) Normalize() {
 }
 
 // normalizeProvider fills the default that belongs to the selected provider
-// type. The api_key_env fallback is keyed on Type: a config that only says
+// type (and the fallback provider when fallback.type is non-empty). The
+// api_key_env fallback is keyed on Type: a config that only says
 // type = "google" must read GOOGLE_TRANSLATE_API_KEY, never OPENAI_API_KEY.
 func (c *Config) normalizeProvider() {
 	p := &c.Provider
-	if p.Timeout == 0 {
-		p.Timeout = defaultProviderTimeout
+	normalizeProviderFields(
+		p.Type,
+		&p.APIKeyEnv,
+		&p.explicitEmptyAPIKeyEnv,
+		&p.Timeout,
+		&p.OpenAI,
+		&p.Google,
+		&p.DeepL,
+		&p.LibreTranslate,
+		&p.Command,
+	)
+
+	// Fallback is disabled when Type is empty; do not populate defaults into
+	// an inactive fallback section.
+	if p.Fallback.Type != "" {
+		fb := &p.Fallback
+		normalizeProviderFields(
+			fb.Type,
+			&fb.APIKeyEnv,
+			&fb.explicitEmptyAPIKeyEnv,
+			&fb.Timeout,
+			&fb.OpenAI,
+			&fb.Google,
+			&fb.DeepL,
+			&fb.LibreTranslate,
+			&fb.Command,
+		)
+	}
+}
+
+func normalizeProviderFields(
+	providerType string,
+	apiKeyEnv *string,
+	explicitEmptyAPIKeyEnv *bool,
+	timeout *int,
+	openai *OpenAIConfig,
+	google *GoogleConfig,
+	deepl *DeepLConfig,
+	libre *LibreTranslateConfig,
+	cmd *CommandConfig,
+) {
+	if *timeout == 0 {
+		*timeout = defaultProviderTimeout
 	}
 
-	switch p.Type {
+	switch providerType {
 	case "openai-compatible":
-		if p.APIKeyEnv == "" {
-			p.APIKeyEnv = DefaultOpenAIAPIKeyEnv
+		if *apiKeyEnv == "" {
+			if !*explicitEmptyAPIKeyEnv {
+				*apiKeyEnv = DefaultOpenAIAPIKeyEnv
+			}
+		} else {
+			*explicitEmptyAPIKeyEnv = false
 		}
-		if p.OpenAI.BaseURL == "" {
-			p.OpenAI.BaseURL = DefaultOpenAIBaseURL
+		if openai.BaseURL == "" {
+			openai.BaseURL = DefaultOpenAIBaseURL
 		}
-		if p.OpenAI.Model == "" {
-			p.OpenAI.Model = DefaultOpenAIModel
+		if openai.Model == "" {
+			openai.Model = DefaultOpenAIModel
 		}
 	case "google":
-		if p.APIKeyEnv == "" {
-			p.APIKeyEnv = DefaultGoogleAPIKeyEnv
+		if *apiKeyEnv == "" {
+			*apiKeyEnv = DefaultGoogleAPIKeyEnv
 		}
-		if p.Google.BaseURL == "" {
-			p.Google.BaseURL = DefaultGoogleBaseURL
+		if google.BaseURL == "" {
+			google.BaseURL = DefaultGoogleBaseURL
 		}
 	case "deepl":
-		if p.APIKeyEnv == "" {
-			p.APIKeyEnv = DefaultDeepLAPIKeyEnv
+		if *apiKeyEnv == "" {
+			*apiKeyEnv = DefaultDeepLAPIKeyEnv
 		}
-		if p.DeepL.BaseURL == "" {
-			p.DeepL.BaseURL = DefaultDeepLBaseURL
+		if deepl.BaseURL == "" {
+			deepl.BaseURL = DefaultDeepLBaseURL
 		}
 	case "libretranslate":
 		// LibreTranslate's key is optional (self-hosted instances often run
-		// without one), and its own section wins over the top-level field so
-		// a config can keep the provider-wide setting for other types. Load
-		// additionally clears the top-level value when the sub-section set an
-		// explicit empty string ("send no key"), which this function cannot
-		// distinguish from an omitted key.
-		if p.LibreTranslate.APIKeyEnv == "" && p.APIKeyEnv != "" {
-			p.LibreTranslate.APIKeyEnv = p.APIKeyEnv
+		// without one), and its own section wins over the provider-level field
+		// so a config can keep the provider-wide setting for other types. Load
+		// additionally clears the provider-level value when the sub-section
+		// set an explicit empty string ("send no key"), which this function
+		// cannot distinguish from an omitted key.
+		if libre.APIKeyEnv == "" && *apiKeyEnv != "" {
+			libre.APIKeyEnv = *apiKeyEnv
 		}
-		if p.LibreTranslate.BaseURL == "" {
-			p.LibreTranslate.BaseURL = DefaultLibreTranslateBaseURL
+		if libre.BaseURL == "" {
+			libre.BaseURL = DefaultLibreTranslateBaseURL
 		}
+	case "command":
+		cmd.Command = normalizeCommandSlice(cmd.Command)
 	}
 }
 
@@ -900,18 +1038,17 @@ func (c *Config) normalizeOCR() {
 	}
 }
 
-// normalizeTTS collapses an empty command slice to nil (so omitted [tts] and
-// explicit command = [] produce identical normalized configs and fingerprints)
-// and expands leading "~" or "~/" on command elements without mutating any
-// shared backing array.
-func (c *Config) normalizeTTS() {
-	if len(c.TTS.Command) == 0 {
-		c.TTS.Command = nil
-		return
+// normalizeCommandSlice collapses an empty command slice to nil (so omitted
+// commands and explicit command = [] produce identical normalized configs and
+// fingerprints) and expands leading "~" or "~/" on command elements without
+// mutating any shared backing array.
+func normalizeCommandSlice(cmd []string) []string {
+	if len(cmd) == 0 {
+		return nil
 	}
 	home, err := os.UserHomeDir()
-	expanded := make([]string, len(c.TTS.Command))
-	for i, arg := range c.TTS.Command {
+	expanded := make([]string, len(cmd))
+	for i, arg := range cmd {
 		if err == nil && home != "" {
 			if arg == "~" {
 				arg = home
@@ -921,13 +1058,19 @@ func (c *Config) normalizeTTS() {
 		}
 		expanded[i] = arg
 	}
-	c.TTS.Command = expanded
+	return expanded
+}
+
+// normalizeTTS collapses an empty command slice to nil and expands leading
+// "~" or "~/" on command elements without mutating any shared backing array.
+func (c *Config) normalizeTTS() {
+	c.TTS.Command = normalizeCommandSlice(c.TTS.Command)
 }
 
 // Valid provider and OCR provider types. Kept as explicit lists so Validate
 // and the runtime's provider switch cannot drift apart silently.
 var (
-	validProviderTypes    = []string{"openai-compatible", "google", "deepl", "libretranslate"}
+	validProviderTypes    = []string{"openai-compatible", "google", "deepl", "libretranslate", "command"}
 	validOCRProviderTypes = []string{"baidu"}
 )
 
@@ -939,12 +1082,31 @@ func (c Config) Validate() error {
 		return fmt.Errorf("unknown provider type %q (supported: %s)",
 			c.Provider.Type, strings.Join(validProviderTypes, ", "))
 	}
+	if c.Provider.Type == "command" {
+		if err := validateCommandConfig("provider.command.command", c.Provider.Command); err != nil {
+			return err
+		}
+	}
 	if !contains(validOCRProviderTypes, c.OCR.Provider) {
 		return fmt.Errorf("unknown ocr provider %q (supported: %s)",
 			c.OCR.Provider, strings.Join(validOCRProviderTypes, ", "))
 	}
 	if c.Provider.Timeout < 0 {
 		return fmt.Errorf("provider.timeout must not be negative (got %d)", c.Provider.Timeout)
+	}
+	if c.Provider.Fallback.Type != "" {
+		if !contains(validProviderTypes, c.Provider.Fallback.Type) {
+			return fmt.Errorf("unknown provider.fallback.type %q (supported: %s)",
+				c.Provider.Fallback.Type, strings.Join(validProviderTypes, ", "))
+		}
+		if c.Provider.Fallback.Timeout < 0 {
+			return fmt.Errorf("provider.fallback.timeout must not be negative (got %d)", c.Provider.Fallback.Timeout)
+		}
+		if c.Provider.Fallback.Type == "command" {
+			if err := validateCommandConfig("provider.fallback.command.command", c.Provider.Fallback.Command); err != nil {
+				return err
+			}
+		}
 	}
 	if c.OCR.Timeout < 0 {
 		return fmt.Errorf("ocr.timeout must not be negative (got %d)", c.OCR.Timeout)
@@ -981,6 +1143,16 @@ func (c Config) Validate() error {
 	}
 	if err := c.KeyBindings.Validate(); err != nil {
 		return err
+	}
+	return nil
+}
+
+func validateCommandConfig(field string, cmd CommandConfig) error {
+	if len(cmd.Command) == 0 {
+		return fmt.Errorf("%s must not be empty", field)
+	}
+	if strings.TrimSpace(cmd.Command[0]) == "" {
+		return fmt.Errorf("%s[0] must not be empty", field)
 	}
 	return nil
 }
@@ -1057,6 +1229,22 @@ func (c Config) ResolveKeyBindings() KeyBindingsConfig {
 	return ResolveKeyBindings(c.KeyBindings)
 }
 
+// fallbackFingerprintInput is the hashed view of an active [provider.fallback]
+// configuration. When Fallback.Type is empty, fingerprintInput.Fallback stays
+// nil (and is omitted by json:"fallback,omitempty") so existing configs without
+// fallback produce the exact same SHA-256 fingerprint as before.
+type fallbackFingerprintInput struct {
+	Type           string                `json:"type"`
+	Timeout        int                   `json:"timeout"`
+	Proxy          bool                  `json:"proxy"`
+	APIKeyEnv      string                `json:"api_key_env,omitempty"`
+	OpenAI         *OpenAIConfig         `json:"openai,omitempty"`
+	Google         *GoogleConfig         `json:"google,omitempty"`
+	DeepL          *DeepLConfig          `json:"deepl,omitempty"`
+	LibreTranslate *LibreTranslateConfig `json:"libretranslate,omitempty"`
+	Command        *CommandConfig        `json:"command,omitempty"`
+}
+
 // fingerprintInput is the hashed view of a Config: the provider identity that
 // the running server actually uses, plus the settings that change how a client
 // renders. It is serialized as JSON — the previous fmt.Sprintf("%+v") ignored
@@ -1072,10 +1260,12 @@ type fingerprintInput struct {
 	// Exactly one provider block is populated, selected by Type. Fields of
 	// providers that are not in use never reach the hash: editing an unused
 	// [provider.openai] model must not invalidate a running deepl server.
-	OpenAI         *OpenAIConfig         `json:"openai,omitempty"`
-	Google         *GoogleConfig         `json:"google,omitempty"`
-	DeepL          *DeepLConfig          `json:"deepl,omitempty"`
-	LibreTranslate *LibreTranslateConfig `json:"libretranslate,omitempty"`
+	OpenAI         *OpenAIConfig             `json:"openai,omitempty"`
+	Google         *GoogleConfig             `json:"google,omitempty"`
+	DeepL          *DeepLConfig              `json:"deepl,omitempty"`
+	LibreTranslate *LibreTranslateConfig     `json:"libretranslate,omitempty"`
+	Command        *CommandConfig            `json:"command,omitempty"`
+	Fallback       *fallbackFingerprintInput `json:"fallback,omitempty"`
 	// Appearance, keybindings, navigation, and TTS are part of the fingerprint:
 	// a client whose TUI would render, bind keys, or speak text differently
 	// from the running server must not attach to it. The translation system
@@ -1137,6 +1327,38 @@ func (c Config) Fingerprint() string {
 		// one Normalize resolved), not the top-level field.
 		block := c.Provider.LibreTranslate
 		input.LibreTranslate = &block
+	case "command":
+		block := c.Provider.Command
+		input.Command = &block
+	}
+
+	if c.Provider.Fallback.Type != "" {
+		fb := &fallbackFingerprintInput{
+			Type:    c.Provider.Fallback.Type,
+			Timeout: c.Provider.Fallback.Timeout,
+			Proxy:   c.Provider.Fallback.Proxy,
+		}
+		switch c.Provider.Fallback.Type {
+		case "openai-compatible":
+			fb.APIKeyEnv = c.Provider.Fallback.APIKeyEnv
+			block := c.Provider.Fallback.OpenAI
+			fb.OpenAI = &block
+		case "google":
+			fb.APIKeyEnv = c.Provider.Fallback.APIKeyEnv
+			block := c.Provider.Fallback.Google
+			fb.Google = &block
+		case "deepl":
+			fb.APIKeyEnv = c.Provider.Fallback.APIKeyEnv
+			block := c.Provider.Fallback.DeepL
+			fb.DeepL = &block
+		case "libretranslate":
+			block := c.Provider.Fallback.LibreTranslate
+			fb.LibreTranslate = &block
+		case "command":
+			block := c.Provider.Fallback.Command
+			fb.Command = &block
+		}
+		input.Fallback = fb
 	}
 
 	data, err := json.Marshal(input)

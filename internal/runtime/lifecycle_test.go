@@ -139,7 +139,7 @@ func TestNewProvider_LibreTranslateNoKey(t *testing.T) {
 	}
 }
 
-func TestNewProvider_OpenAIRequiresKey(t *testing.T) {
+func TestNewProvider_OpenAIKeyless(t *testing.T) {
 	cfg := config.Config{
 		Provider: config.ProviderConfig{
 			Type:    "openai-compatible",
@@ -147,9 +147,12 @@ func TestNewProvider_OpenAIRequiresKey(t *testing.T) {
 		},
 	}
 
-	_, err := newProvider(cfg)
-	if err == nil {
-		t.Fatal("expected error for missing API key env")
+	prov, err := newProvider(cfg)
+	if err != nil {
+		t.Fatalf("unexpected error for keyless openai-compatible: %v", err)
+	}
+	if _, ok := prov.(*translator.OpenAICompatibleProvider); !ok {
+		t.Errorf("expected *OpenAICompatibleProvider, got %T", prov)
 	}
 }
 

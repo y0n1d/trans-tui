@@ -93,9 +93,12 @@ func buildSystemPrompt(basePrompt string, req TranslationRequest) string {
 
 // Translate sends a translation request to the OpenAI-compatible API.
 func (p *OpenAICompatibleProvider) Translate(ctx context.Context, req TranslationRequest) (TranslationResult, error) {
-	apiKey := os.Getenv(p.config.APIKeyEnv)
-	if apiKey == "" {
-		return TranslationResult{}, fmt.Errorf("API key not set: environment variable %s is empty or missing", p.config.APIKeyEnv)
+	var apiKey string
+	if p.config.APIKeyEnv != "" {
+		apiKey = os.Getenv(p.config.APIKeyEnv)
+		if apiKey == "" {
+			return TranslationResult{}, fmt.Errorf("API key not set: environment variable %s is empty or missing", p.config.APIKeyEnv)
+		}
 	}
 
 	requestBody := openaiRequest{
@@ -118,7 +121,9 @@ func (p *OpenAICompatibleProvider) Translate(ctx context.Context, req Translatio
 	}
 
 	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Authorization", "Bearer "+apiKey)
+	if apiKey != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+apiKey)
+	}
 
 	resp, err := p.client.Do(httpReq)
 	if err != nil {
@@ -135,7 +140,10 @@ func (p *OpenAICompatibleProvider) Translate(ctx context.Context, req Translatio
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return TranslationResult{}, fmt.Errorf("API returned status %d: %s", resp.StatusCode, errorSnippet(respBody))
+		return TranslationResult{}, &HTTPStatusError{
+			StatusCode: resp.StatusCode,
+			Message:    fmt.Sprintf("API returned status %d: %s", resp.StatusCode, errorSnippet(respBody)),
+		}
 	}
 
 	var openaiResp openaiResponse

@@ -3,10 +3,32 @@ package translator
 import (
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"time"
 	"unicode/utf8"
 )
+
+// HTTPStatusError represents a non-200 HTTP response from a translation
+// provider. It preserves the HTTP status code so callers such as
+// FallbackTranslator can distinguish retryable server/rate-limit errors from
+// non-retryable client/authentication errors while keeping the exact
+// user-facing error message.
+type HTTPStatusError struct {
+	StatusCode int
+	Message    string
+}
+
+func (e *HTTPStatusError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return e.Message
+}
+
+// maxConnectTimeout caps TCP dial duration so unreachable hosts or proxy
+// blackholes fail fast instead of stalling for the full request timeout.
+const maxConnectTimeout = 5 * time.Second
 
 // maxResponseBody bounds how much of a provider response is read. A
 // translation is a few kilobytes; anything approaching this limit is a
@@ -69,19 +91,34 @@ func errorSnippet(body []byte) string {
 //	        dials directly and never consults HTTP_PROXY / HTTPS_PROXY.
 //
 // The transport is a Clone of http.DefaultTransport: the globals
-// http.DefaultTransport and http.DefaultClient are never modified, and no
-// dial/pool/HTTP2 tuning is re-invented here. Loopback destinations stay
-// direct regardless of this flag, which is standard library behaviour
-// (NO_PROXY semantics for localhost/loopback).
+// http.DefaultTransport and http.DefaultClient are never modified. DialContext
+// uses a bounded connect timeout (min(clientTimeout, 5s)) with 30s KeepAlive so
+// unreachable hosts or proxy blackholes fail fast instead of stalling for the
+// full request timeout. Loopback destinations stay direct regardless of proxy,
+// which is standard library behaviour (NO_PROXY semantics for localhost/loopback).
 func newHTTPClient(timeoutSec int, proxy bool) *http.Client {
 	timeout := time.Duration(timeoutSec) * time.Second
-	if timeout == 0 {
+	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
 
+	dialer := newDialer(timeout)
+
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DialContext = dialer.DialContext
 	if !proxy {
 		transport.Proxy = nil
 	}
 	return &http.Client{Timeout: timeout, Transport: transport}
+}
+
+func newDialer(clientTimeout time.Duration) *net.Dialer {
+	return &net.Dialer{
+		Timeout:   connectTimeoutFor(clientTimeout),
+		KeepAlive: 30 * time.Second,
+	}
+}
+
+func connectTimeoutFor(clientTimeout time.Duration) time.Duration {
+	return min(clientTimeout, maxConnectTimeout)
 }

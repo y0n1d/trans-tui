@@ -12,7 +12,7 @@ A lightweight terminal translation tool with interactive TUI, stdin support, and
 - **stdin pipeline** — `echo "text" | trans-tui` for scripting and piping
 - **Interactive input** — `trans-tui -i` opens an input panel in the TUI
 - **Mouse selection** — select translated text in the TUI, auto-copied to clipboard via OSC52
-- **Pluggable providers** — OpenAI-compatible, Google Translate, DeepL, LibreTranslate
+- **Pluggable providers** — OpenAI-compatible (including keyless local servers), Google Translate, DeepL, LibreTranslate, local `command`, and automatic `[provider.fallback]`
 - **Auto language detection** — Chinese input translates to English, everything else to Chinese
 - **OCR companion CLI** — `trans-ocr` extracts text from images, pipe into `trans-tui`
 
@@ -162,11 +162,56 @@ configured base prompt
 Omitting the field — or setting it to `""` — uses the built-in default
 prompt, so existing configs keep byte-identical behaviour. The field only
 affects providers that accept an LLM system prompt, currently
-`openai-compatible`; `google`, `deepl` and `libretranslate` use structured
-translation APIs and ignore it. The prompt is fixed in the provider when the
-server starts, so it is part of the config fingerprint: after changing it,
-stop the running trans-tui server so the next invocation starts a new one
-with the updated prompt.
+`openai-compatible` (including when used as `[provider.fallback]`); `google`,
+`deepl`, `libretranslate` and `command` ignore it. The prompt is fixed in the
+provider when the server starts, so it is part of the config fingerprint: after
+changing it, stop the running trans-tui server so the next invocation starts a
+new one with the updated prompt.
+
+#### `[provider.fallback]`
+
+You can configure an optional fallback provider under `[provider.fallback]` so
+`trans-tui` automatically switches to a local or secondary backend when the
+primary provider is unavailable (for example, when offline):
+
+```toml
+[provider.fallback]
+type = "command"
+timeout = 30
+proxy = false
+
+[provider.fallback.command]
+command = ["~/.local/bin/argos-translate.sh"]
+model = "argos"
+```
+
+Or fall back to a keyless local OpenAI-compatible server (`llama-server` / Ollama):
+
+```toml
+[provider.fallback]
+type = "openai-compatible"
+api_key_env = ""
+timeout = 30
+proxy = false
+
+[provider.fallback.openai]
+base_url = "http://127.0.0.1:11434/v1"
+model = "qwen2.5:3b"
+```
+
+Fallback behaviour:
+
+- **When it triggers** — network / connection errors, timeouts, and transient
+  HTTP errors (`5xx`, `408`, `429`).
+- **When it is skipped** — user cancellation or supersession by a newer request,
+  missing API keys, and non-retryable auth/client errors (`401`, `403`, `400`).
+- **UI indicator** — results produced by the fallback provider append
+  `(fallback)` to the model label on the card's bottom border (e.g.
+  `argos (fallback)`).
+- **Config fingerprint** — `[provider.fallback]` participates in the IPC config
+  fingerprint, so a client with a different fallback configuration will not
+  attach to an already running server. Leave `[provider.fallback]` omitted (or
+  `type = ""`) to disable fallback.
 
 ### Key Bindings
 
@@ -245,10 +290,47 @@ Each sub-section (`header`, `status_bar`, `record`, `source`, `translation`, `er
 
 | Type | Env Variable | Notes |
 |------|-------------|-------|
-| `openai-compatible` | `OPENAI_API_KEY` | Default. Works with OpenAI, DeepSeek, SiliconFlow, etc. |
+| `openai-compatible` | `OPENAI_API_KEY` (or `""`) | Default. Works with OpenAI, DeepSeek, SiliconFlow, etc. Set `api_key_env = ""` explicitly for keyless local servers (`llama-server`, Ollama) |
 | `google` | `GOOGLE_TRANSLATE_API_KEY` | Google Cloud Translation API |
 | `deepl` | `DEEPL_API_KEY` | Free plan: `api-free.deepl.com`, Pro: `api.deepl.com` |
 | `libretranslate` | (optional) | Self-hosted. Set `base_url` in `[provider.libretranslate]` |
+| `command` | (unused) | Local command provider (offline scripts/CLIs, e.g. `contrib/argos-translate.sh`) |
+
+### Keyless Local `openai-compatible`
+
+When `api_key_env` is omitted for `openai-compatible`, it defaults to
+`OPENAI_API_KEY`. To connect to a local OpenAI-compatible server that does not
+require authentication (such as `llama-server` or Ollama), set
+`api_key_env = ""` explicitly — `trans-tui` will skip the environment variable
+check and omit the `Authorization` header.
+
+### Local `command` Provider
+
+The `command` provider executes an argv list directly via `os/exec` (no shell;
+leading `~/` is expanded to `$HOME`):
+
+```toml
+[provider]
+type = "command"
+timeout = 30
+
+[provider.command]
+command = ["~/.local/bin/argos-translate.sh"]
+model = "argos"
+```
+
+Process contract:
+
+- **stdin** — receives the source text to translate, followed by EOF.
+- **environment** — receives `TRANS_SOURCE_LANG` and `TRANS_TARGET_LANG` (e.g.
+  `auto`, `en`, `zh`).
+- **stdout** — returns the translated text (trimmed; empty stdout or non-zero
+  exit status is treated as an error).
+- **`model` (optional)** — display label shown on the card bottom border; when
+  omitted, defaults to the basename of `command[0]`.
+
+See `contrib/argos-translate.sh` for a ready-to-use local offline `en <-> zh`
+Argos Translate wrapper script.
 
 ## Architecture
 

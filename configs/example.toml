@@ -1,11 +1,12 @@
 # Provider configuration
-# type: openai-compatible | google | deepl | libretranslate
+# type: openai-compatible | google | deepl | libretranslate | command
 
 # --- OpenAI-compatible (default) ---
 [provider]
 type = "openai-compatible"
 # api_key_env follows type when omitted; see the list below. Uncomment it
-# only to point the active provider at a differently named variable.
+# only to point the active provider at a differently named variable, or set
+# api_key_env = "" explicitly for a keyless local endpoint (e.g. Ollama / llama.cpp).
 # api_key_env = "OPENAI_API_KEY"
 timeout = 30
 
@@ -55,6 +56,43 @@ model = "gpt-4o-mini"
 #
 # [provider.deepl]
 # base_url = "https://api-free.deepl.com"  # or https://api.deepl.com for Pro
+
+# --- Local command provider (offline, e.g. Argos Translate) ---
+# Executes argv directly without a shell; source text is piped to stdin,
+# TRANS_SOURCE_LANG and TRANS_TARGET_LANG are passed in the environment, and
+# translated text is read from stdout. Leading "~/" is expanded to $HOME.
+# See contrib/argos-translate.sh for an offline Argos Translate wrapper.
+# [provider]
+# type = "command"
+# timeout = 30
+#
+# [provider.command]
+# command = ["~/.local/bin/argos-translate.sh"]
+# model = "argos"
+
+# --- Optional fallback provider ---
+# Used automatically when the primary provider fails with a network, timeout,
+# or transient server error (never on user cancel or auth/client errors).
+# Leave [provider.fallback] commented out (or type = "") to disable fallback.
+# [provider.fallback]
+# type = "command"
+# timeout = 30
+# proxy = false
+#
+# [provider.fallback.command]
+# command = ["~/.local/bin/argos-translate.sh"]
+# model = "argos"
+#
+# Example: keyless local OpenAI-compatible fallback (e.g. Ollama / llama.cpp):
+# [provider.fallback]
+# type = "openai-compatible"
+# api_key_env = ""
+# timeout = 30
+# proxy = false
+#
+# [provider.fallback.openai]
+# base_url = "http://127.0.0.1:11434/v1"
+# model = "qwen2.5:3b"
 
 [translation]
 source_lang = "auto"

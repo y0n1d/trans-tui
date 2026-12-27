@@ -116,9 +116,15 @@ func (p *GoogleProvider) Translate(ctx context.Context, req TranslationRequest) 
 	if resp.StatusCode != http.StatusOK {
 		var errResp googleErrorResponse
 		if json.Unmarshal(respBody, &errResp) == nil && errResp.Error.Message != "" {
-			return TranslationResult{}, fmt.Errorf("Google API error (%d): %s", resp.StatusCode, errResp.Error.Message)
+			return TranslationResult{}, &HTTPStatusError{
+				StatusCode: resp.StatusCode,
+				Message:    fmt.Sprintf("Google API error (%d): %s", resp.StatusCode, errResp.Error.Message),
+			}
 		}
-		return TranslationResult{}, fmt.Errorf("Google API returned status %d: %s", resp.StatusCode, errorSnippet(respBody))
+		return TranslationResult{}, &HTTPStatusError{
+			StatusCode: resp.StatusCode,
+			Message:    fmt.Sprintf("Google API returned status %d: %s", resp.StatusCode, errorSnippet(respBody)),
+		}
 	}
 
 	var googleResp googleResponse

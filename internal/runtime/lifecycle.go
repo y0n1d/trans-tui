@@ -22,51 +22,105 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
-// newProvider builds the translator for cfg.Provider.Type.
+type providerSpec struct {
+	Type           string
+	APIKeyEnv      string
+	Timeout        int
+	Proxy          bool
+	OpenAI         config.OpenAIConfig
+	Google         config.GoogleConfig
+	DeepL          config.DeepLConfig
+	LibreTranslate config.LibreTranslateConfig
+	Command        config.CommandConfig
+}
+
+// newProvider builds the translator for cfg.Provider.Type, optionally wrapped
+// with a fallback translator when cfg.Provider.Fallback.Type is non-empty.
 //
 // Every default (api_key_env per type, base URLs, timeout) is already resolved
 // by config.Normalize, so this function only reads fields — it never invents
 // fallbacks. Duplicating them here is exactly how the OPENAI_API_KEY default
 // used to leak into google/deepl configs.
 func newProvider(cfg config.Config) (translator.Translator, error) {
-	switch cfg.Provider.Type {
+	primary, err := newSingleProvider(providerSpec{
+		Type:           cfg.Provider.Type,
+		APIKeyEnv:      cfg.Provider.APIKeyEnv,
+		Timeout:        cfg.Provider.Timeout,
+		Proxy:          cfg.Provider.Proxy,
+		OpenAI:         cfg.Provider.OpenAI,
+		Google:         cfg.Provider.Google,
+		DeepL:          cfg.Provider.DeepL,
+		LibreTranslate: cfg.Provider.LibreTranslate,
+		Command:        cfg.Provider.Command,
+	}, cfg.Translation.SystemPrompt)
+	if err != nil {
+		return nil, err
+	}
+
+	if cfg.Provider.Fallback.Type == "" {
+		return primary, nil
+	}
+
+	fallback, err := newSingleProvider(providerSpec{
+		Type:           cfg.Provider.Fallback.Type,
+		APIKeyEnv:      cfg.Provider.Fallback.APIKeyEnv,
+		Timeout:        cfg.Provider.Fallback.Timeout,
+		Proxy:          cfg.Provider.Fallback.Proxy,
+		OpenAI:         cfg.Provider.Fallback.OpenAI,
+		Google:         cfg.Provider.Fallback.Google,
+		DeepL:          cfg.Provider.Fallback.DeepL,
+		LibreTranslate: cfg.Provider.Fallback.LibreTranslate,
+		Command:        cfg.Provider.Fallback.Command,
+	}, cfg.Translation.SystemPrompt)
+	if err != nil {
+		return nil, fmt.Errorf("fallback provider: %w", err)
+	}
+
+	return translator.NewFallbackTranslator(primary, fallback), nil
+}
+
+func newSingleProvider(spec providerSpec, systemPrompt string) (translator.Translator, error) {
+	switch spec.Type {
 	case "openai-compatible":
-		if cfg.Provider.APIKeyEnv == "" {
-			return nil, fmt.Errorf("openai-compatible requires provider.api_key_env")
-		}
 		return translator.NewOpenAICompatibleProvider(translator.OpenAICompatibleConfig{
-			BaseURL:    cfg.Provider.OpenAI.BaseURL,
-			Model:      cfg.Provider.OpenAI.Model,
-			APIKeyEnv:  cfg.Provider.APIKeyEnv,
-			TimeoutSec: cfg.Provider.Timeout,
-			Proxy:      cfg.Provider.Proxy,
+			BaseURL:    spec.OpenAI.BaseURL,
+			Model:      spec.OpenAI.Model,
+			APIKeyEnv:  spec.APIKeyEnv,
+			TimeoutSec: spec.Timeout,
+			Proxy:      spec.Proxy,
 			// Only the OpenAI-compatible provider builds an LLM system
-			// prompt; the structured providers ignore translation.system_prompt.
-			SystemPrompt: cfg.Translation.SystemPrompt,
+			// prompt; the structured and command providers ignore translation.system_prompt.
+			SystemPrompt: systemPrompt,
 		}), nil
 	case "google":
 		return translator.NewGoogleProvider(
-			cfg.Provider.Google.BaseURL,
-			cfg.Provider.APIKeyEnv,
-			cfg.Provider.Timeout,
-			cfg.Provider.Proxy,
+			spec.Google.BaseURL,
+			spec.APIKeyEnv,
+			spec.Timeout,
+			spec.Proxy,
 		), nil
 	case "deepl":
 		return translator.NewDeepLProvider(
-			cfg.Provider.DeepL.BaseURL,
-			cfg.Provider.APIKeyEnv,
-			cfg.Provider.Timeout,
-			cfg.Provider.Proxy,
+			spec.DeepL.BaseURL,
+			spec.APIKeyEnv,
+			spec.Timeout,
+			spec.Proxy,
 		), nil
 	case "libretranslate":
 		return translator.NewLibreTranslateProvider(
-			cfg.Provider.LibreTranslate.BaseURL,
-			cfg.Provider.LibreTranslate.APIKeyEnv,
-			cfg.Provider.Timeout,
-			cfg.Provider.Proxy,
+			spec.LibreTranslate.BaseURL,
+			spec.LibreTranslate.APIKeyEnv,
+			spec.Timeout,
+			spec.Proxy,
 		), nil
+	case "command":
+		return translator.NewCommandProvider(translator.CommandConfig{
+			Command:    spec.Command.Command,
+			Model:      spec.Command.Model,
+			TimeoutSec: spec.Timeout,
+		}), nil
 	default:
-		return nil, fmt.Errorf("unknown provider type: %s", cfg.Provider.Type)
+		return nil, fmt.Errorf("unknown provider type: %s", spec.Type)
 	}
 }
 

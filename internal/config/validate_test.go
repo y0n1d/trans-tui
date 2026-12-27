@@ -87,6 +87,34 @@ base_url = "https://example.invalid"
 base_url = "http://example.invalid"
 api_key_env = "L"
 
+[provider.command]
+command = ["/usr/bin/argos-translate.sh"]
+model = "argos"
+
+[provider.fallback]
+type = "command"
+api_key_env = ""
+timeout = 20
+proxy = false
+
+[provider.fallback.openai]
+base_url = "http://127.0.0.1:11434/v1"
+model = "qwen2.5:3b"
+
+[provider.fallback.google]
+base_url = "https://example.invalid"
+
+[provider.fallback.deepl]
+base_url = "https://example.invalid"
+
+[provider.fallback.libretranslate]
+base_url = "http://example.invalid"
+api_key_env = "FL"
+
+[provider.fallback.command]
+command = ["/usr/bin/argos-translate.sh"]
+model = "argos"
+
 [translation]
 source_lang = "auto"
 target_lang = "auto"

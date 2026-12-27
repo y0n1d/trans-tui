@@ -119,13 +119,22 @@ func (p *DeepLProvider) Translate(ctx context.Context, req TranslationRequest) (
 	if resp.StatusCode != http.StatusOK {
 		var errResp deeplErrorResponse
 		if json.Unmarshal(respBody, &errResp) == nil && errResp.Message != "" {
-			return TranslationResult{}, fmt.Errorf("DeepL API error (%d): %s", resp.StatusCode, errResp.Message)
+			return TranslationResult{}, &HTTPStatusError{
+				StatusCode: resp.StatusCode,
+				Message:    fmt.Sprintf("DeepL API error (%d): %s", resp.StatusCode, errResp.Message),
+			}
 		}
 		var infraResp deeplInfraErrorResponse
 		if json.Unmarshal(respBody, &infraResp) == nil && infraResp.Error.Message != "" {
-			return TranslationResult{}, fmt.Errorf("DeepL API error (%d): %s", resp.StatusCode, infraResp.Error.Message)
+			return TranslationResult{}, &HTTPStatusError{
+				StatusCode: resp.StatusCode,
+				Message:    fmt.Sprintf("DeepL API error (%d): %s", resp.StatusCode, infraResp.Error.Message),
+			}
 		}
-		return TranslationResult{}, fmt.Errorf("DeepL API returned status %d: %s", resp.StatusCode, errorSnippet(respBody))
+		return TranslationResult{}, &HTTPStatusError{
+			StatusCode: resp.StatusCode,
+			Message:    fmt.Sprintf("DeepL API returned status %d: %s", resp.StatusCode, errorSnippet(respBody)),
+		}
 	}
 
 	var deeplResp deeplResponse
