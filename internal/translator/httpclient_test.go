@@ -1,6 +1,8 @@
 package translator
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -137,5 +139,88 @@ func TestNewHTTPClientProxyFalseNeverConsultsProxy(t *testing.T) {
 	}
 	if targetHits != 1 {
 		t.Errorf("target hits = %d, want 1", targetHits)
+	}
+}
+
+func TestNewHTTPClientConnectTimeoutBounded(t *testing.T) {
+	if got := newDialer(30 * time.Second); got.Timeout != 5*time.Second || got.KeepAlive != 30*time.Second {
+		t.Errorf("newDialer(30s) = {Timeout:%v KeepAlive:%v}, want {5s 30s}", got.Timeout, got.KeepAlive)
+	}
+	if got := newDialer(5 * time.Second); got.Timeout != 5*time.Second || got.KeepAlive != 30*time.Second {
+		t.Errorf("newDialer(5s) = {Timeout:%v KeepAlive:%v}, want {5s 30s}", got.Timeout, got.KeepAlive)
+	}
+	if got := newDialer(2 * time.Second); got.Timeout != 2*time.Second || got.KeepAlive != 30*time.Second {
+		t.Errorf("newDialer(2s) = {Timeout:%v KeepAlive:%v}, want {2s 30s}", got.Timeout, got.KeepAlive)
+	}
+
+	def := http.DefaultTransport.(*http.Transport)
+	defDialPtr := reflect.ValueOf(def.DialContext).Pointer()
+
+	tr := transportOf(t, newHTTPClient(30, true))
+	if tr.DialContext == nil {
+		t.Fatal("Transport.DialContext is nil")
+	}
+	if reflect.ValueOf(def.DialContext).Pointer() != defDialPtr {
+		t.Errorf("http.DefaultTransport.DialContext was mutated")
+	}
+}
+
+func TestHTTPProvidersReturnTypedHTTPStatusError(t *testing.T) {
+	t.Setenv("TYPED_STATUS_TEST_KEY", "test-key")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte("service overloaded"))
+	}))
+	defer srv.Close()
+
+	providers := []struct {
+		name string
+		tr   Translator
+	}{
+		{
+			name: "openai-compatible",
+			tr: NewOpenAICompatibleProvider(OpenAICompatibleConfig{
+				BaseURL:    srv.URL,
+				Model:      "gpt-4o-mini",
+				APIKeyEnv:  "TYPED_STATUS_TEST_KEY",
+				TimeoutSec: 5,
+			}),
+		},
+		{
+			name: "google",
+			tr:   NewGoogleProvider(srv.URL, "TYPED_STATUS_TEST_KEY", 5, false),
+		},
+		{
+			name: "deepl",
+			tr:   NewDeepLProvider(srv.URL, "TYPED_STATUS_TEST_KEY", 5, false),
+		},
+		{
+			name: "libretranslate",
+			tr:   NewLibreTranslateProvider(srv.URL, "", 5, false),
+		},
+	}
+
+	for _, p := range providers {
+		t.Run(p.name, func(t *testing.T) {
+			_, err := p.tr.Translate(context.Background(), TranslationRequest{
+				Text:       "hello",
+				SourceLang: "en",
+				TargetLang: "zh",
+			})
+			if err == nil {
+				t.Fatal("expected error for 503 response")
+			}
+			var httpErr *HTTPStatusError
+			if !errors.As(err, &httpErr) {
+				t.Fatalf("err = %T (%v), want *HTTPStatusError", err, err)
+			}
+			if httpErr.StatusCode != http.StatusServiceUnavailable {
+				t.Errorf("StatusCode = %d, want 503", httpErr.StatusCode)
+			}
+			if httpErr.Error() != httpErr.Message || httpErr.Message == "" {
+				t.Errorf("unexpected HTTPStatusError.Error() = %q", httpErr.Error())
+			}
+		})
 	}
 }

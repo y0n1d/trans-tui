@@ -100,9 +100,15 @@ func (p *LibreTranslateProvider) Translate(ctx context.Context, req TranslationR
 	if resp.StatusCode != http.StatusOK {
 		var errResp libreErrorResponse
 		if json.Unmarshal(respBody, &errResp) == nil && errResp.Error != "" {
-			return TranslationResult{}, fmt.Errorf("LibreTranslate error (%d): %s", resp.StatusCode, errResp.Error)
+			return TranslationResult{}, &HTTPStatusError{
+				StatusCode: resp.StatusCode,
+				Message:    fmt.Sprintf("LibreTranslate error (%d): %s", resp.StatusCode, errResp.Error),
+			}
 		}
-		return TranslationResult{}, fmt.Errorf("LibreTranslate returned status %d: %s", resp.StatusCode, errorSnippet(respBody))
+		return TranslationResult{}, &HTTPStatusError{
+			StatusCode: resp.StatusCode,
+			Message:    fmt.Sprintf("LibreTranslate returned status %d: %s", resp.StatusCode, errorSnippet(respBody)),
+		}
 	}
 
 	var libreResp libreResponse

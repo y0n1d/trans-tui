@@ -3,6 +3,7 @@ package translator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -156,6 +157,49 @@ func TestTranslate_APIError(t *testing.T) {
 	}
 	if !contains(err.Error(), "status 401") {
 		t.Errorf("expected status 401 in error, got: %s", err.Error())
+	}
+	var httpErr *HTTPStatusError
+	if !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusUnauthorized {
+		t.Errorf("expected *HTTPStatusError with status 401, got %T (%v)", err, err)
+	}
+}
+
+func TestTranslate_KeylessLocalEndpoint(t *testing.T) {
+	var authValues []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authValues = append([]string(nil), r.Header.Values("Authorization")...)
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(openaiResponse{
+			Choices: []openaiChoice{
+				{Message: openaiMessage{Role: "assistant", Content: "本地翻译"}},
+			},
+		})
+	}))
+	defer server.Close()
+
+	provider := NewOpenAICompatibleProvider(OpenAICompatibleConfig{
+		BaseURL:    server.URL,
+		Model:      "qwen2.5:7b",
+		APIKeyEnv:  "",
+		TimeoutSec: 5,
+	})
+
+	result, err := provider.Translate(context.Background(), TranslationRequest{
+		Text:       "Local translation",
+		SourceLang: "en",
+		TargetLang: "zh",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error for keyless endpoint: %v", err)
+	}
+	if len(authValues) != 0 {
+		t.Errorf("expected Authorization header to be omitted, got %v", authValues)
+	}
+	if result.Translation != "本地翻译" {
+		t.Errorf("expected translation '本地翻译', got %q", result.Translation)
+	}
+	if result.Provider != "openai-compatible" || result.Model != "qwen2.5:7b" {
+		t.Errorf("unexpected result metadata: %+v", result)
 	}
 }
 
