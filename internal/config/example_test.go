@@ -64,10 +64,10 @@ func TestExampleConfigSectionsAreRecognised(t *testing.T) {
 		"[provider]\ntype = \"google\"\napi_key_env = \"GOOGLE_TRANSLATE_API_KEY\"\ntimeout = 30\n\n[provider.google]\nbase_url = \"https://translation.googleapis.com/language/translate/v2\"\n",
 		"[provider]\ntype = \"libretranslate\"\ntimeout = 30\n\n[provider.libretranslate]\nbase_url = \"http://localhost:5000\"\napi_key_env = \"LIBRETRANSLATE_API_KEY\"\n",
 		"[provider]\ntype = \"deepl\"\napi_key_env = \"DEEPL_API_KEY\"\ntimeout = 30\n\n[provider.deepl]\nbase_url = \"https://api-free.deepl.com\"\n",
-		"[provider]\ntype = \"command\"\ntimeout = 30\n\n[provider.command]\ncommand = [\"~/.local/bin/argos-translate.sh\"]\nmodel = \"argos\"\n",
-		"[provider]\ntype = \"openai-compatible\"\n\n[provider.fallback]\ntype = \"command\"\ntimeout = 30\nproxy = false\n\n[provider.fallback.command]\ncommand = [\"~/.local/bin/argos-translate.sh\"]\nmodel = \"argos\"\n",
+		"[provider]\ntype = \"command\"\ntimeout = 30\n\n[provider.command]\ncommand = [\"~/.config/trans-tui/scripts/argos-translate.sh\"]\nmodel = \"argos\"\n",
+		"[provider]\ntype = \"openai-compatible\"\n\n[provider.fallback]\ntype = \"command\"\ntimeout = 30\nproxy = false\n\n[provider.fallback.command]\ncommand = [\"~/.config/trans-tui/scripts/argos-translate.sh\"]\nmodel = \"argos\"\n",
 		"[provider]\ntype = \"openai-compatible\"\n\n[provider.fallback]\ntype = \"openai-compatible\"\napi_key_env = \"\"\ntimeout = 30\nproxy = false\n\n[provider.fallback.openai]\nbase_url = \"http://127.0.0.1:11434/v1\"\nmodel = \"qwen2.5:3b\"\n",
-		"[tts]\ncommand = [\"~/.config/niri/scripts/speak-selected-silent.sh\", \"-\"]\n",
+		"[tts]\ncommand = [\"~/.config/trans-tui/scripts/tts.sh\"]\n",
 	}
 	for _, toml := range cases {
 		if _, err := Load(writeTempConfig(t, toml)); err != nil {

@@ -67,7 +67,7 @@ model = "gpt-4o-mini"
 # timeout = 30
 #
 # [provider.command]
-# command = ["~/.local/bin/argos-translate.sh"]
+# command = ["~/.config/trans-tui/scripts/argos-translate.sh"]
 # model = "argos"
 
 # --- Optional fallback provider ---
@@ -80,7 +80,7 @@ model = "gpt-4o-mini"
 # proxy = false
 #
 # [provider.fallback.command]
-# command = ["~/.local/bin/argos-translate.sh"]
+# command = ["~/.config/trans-tui/scripts/argos-translate.sh"]
 # model = "argos"
 #
 # Example: keyless local OpenAI-compatible fallback (e.g. Ollama / llama.cpp):
@@ -100,7 +100,7 @@ source_lang = "auto"
 target_lang = "auto"
 
 # Base system prompt for LLM translation (openai-compatible only; google /
-# deepl / libretranslate use structured APIs and ignore this field). It
+# deepl / libretranslate / command ignore this field). It
 # describes the translation strategy — role, tone, terminology, format
 # preservation. trans-tui automatically appends the source/target language
 # sentences and the final "Return ONLY the translated text, nothing else."
@@ -112,7 +112,7 @@ target_lang = "auto"
 # --- OCR configuration ---
 # [ocr]
 # provider = "baidu"
-# model = "general_basic"       # or "accurate_basic" for high precision
+# model = "general_basic"       # "general_basic", "accurate_basic", "general", or "accurate"
 # language_type = "CHN_ENG"
 # timeout = 30
 #
@@ -126,7 +126,7 @@ target_lang = "auto"
 # Local TTS command to speak the active record's English text (argv list,
 # executed directly without a shell; text is piped to stdin). Leading "~/"
 # is expanded to your home directory. Empty list disables TTS.
-# command = ["~/.config/niri/scripts/speak-selected-silent.sh", "-"]
+# command = ["~/.config/trans-tui/scripts/tts.sh"]
 command = []
 
 # --- Navigation ---
@@ -236,8 +236,9 @@ bold = true
 # Keys are Bubble Tea key names: "q", "esc", "enter", "up", "pgdown",
 # "ctrl+c", "ctrl+shift+c", ... Overlapping keys across actions are allowed;
 # the TUI resolves them in a fixed order (dismiss error > quit > manual
-# input > scrolling > navigation > retry; in input mode copy > cancel >
-# submit > typing). Omitted actions keep their defaults.
+# input > scrolling > navigation > copy record > speak record > retry; in
+# input mode copy > cancel > submit > typing). Omitted actions keep their
+# defaults.
 [keybindings]
 quit = ["q", "ctrl+c", "esc"]
 manual_input = [",", "，"]

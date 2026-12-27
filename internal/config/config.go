@@ -497,7 +497,7 @@ model = "gpt-4o-mini"
 # Source text is piped to stdin; TRANS_SOURCE_LANG and TRANS_TARGET_LANG are
 # passed in the environment; translated text is read from stdout. Leading "~/"
 # is expanded to your home directory. See contrib/argos-translate.sh.
-# command = ["~/.local/bin/argos-translate.sh"]
+# command = ["~/.config/trans-tui/scripts/argos-translate.sh"]
 # model = "argos"
 
 # [provider.fallback]
@@ -509,7 +509,7 @@ model = "gpt-4o-mini"
 # proxy = false
 #
 # [provider.fallback.command]
-# command = ["~/.local/bin/argos-translate.sh"]
+# command = ["~/.config/trans-tui/scripts/argos-translate.sh"]
 # model = "argos"
 #
 # Or fall back to a keyless local OpenAI-compatible server (e.g. Ollama):
@@ -528,8 +528,8 @@ model = "gpt-4o-mini"
 source_lang = "auto"
 # Target language ("auto" = Chinese input -> English, otherwise -> Chinese)
 target_lang = "auto"
-# Base system prompt for LLM translation (openai-compatible today; the
-# structured providers google / deepl / libretranslate ignore it). It only
+# Base system prompt for LLM translation (openai-compatible today;
+# google / deepl / libretranslate / command ignore it). It only
 # describes the translation strategy — role, tone, terminology, format
 # preservation. The source/target language sentences and the final
 # "Return ONLY the translated text, nothing else." constraint are appended
@@ -540,7 +540,8 @@ system_prompt = """You are a professional translator. Translate the user's text 
 # OCR provider: "baidu"
 provider = "baidu"
 
-# OCR model/endpoint: "general_basic" (standard), "accurate_basic" (high precision)
+# OCR model/endpoint: "general_basic" (standard), "accurate_basic" (high precision),
+# "general", or "accurate"
 model = "general_basic"
 
 # Language type for Baidu OCR
@@ -558,7 +559,7 @@ secret_key_env = "BAIDU_OCR_SECRET_KEY"
 # Local TTS command to speak the active record's English text (argv list,
 # executed directly without a shell; text is piped to stdin). Leading "~/"
 # is expanded to your home directory. Empty list disables TTS.
-# command = ["~/.config/niri/scripts/speak-selected-silent.sh", "-"]
+# command = ["~/.config/trans-tui/scripts/tts.sh"]
 command = []
 
 [navigation]
@@ -663,8 +664,8 @@ bold = true
 # Keys are Bubble Tea key names: "q", "esc", "enter", "up", "pgdown",
 # "ctrl+c", "ctrl+shift+c", ... Overlapping keys across actions are allowed;
 # the TUI resolves them in a fixed order (dismiss error > quit > manual
-# input > scrolling > navigation > retry; in input mode copy > cancel >
-# submit > typing).
+# input > scrolling > navigation > copy record > speak record > retry; in
+# input mode copy > cancel > submit > typing).
 quit = ["q", "ctrl+c", "esc"]
 manual_input = [",", "，"]
 scroll_up = ["up", "k"]
