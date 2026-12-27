@@ -27,6 +27,3 @@ go.work.sum
 # OS
 .DS_Store
 Thumbs.db
-
-# OpenCode
-.opencode/node_modules/
