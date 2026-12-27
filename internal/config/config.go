@@ -93,6 +93,7 @@ type KeyBindingsConfig struct {
 	PreviousRecord []string `toml:"previous_record"`
 	NextRecord     []string `toml:"next_record"`
 	CopyRecord     []string `toml:"copy_record"`
+	SpeakRecord    []string `toml:"speak_record"`
 	Retry          []string `toml:"retry"`
 	DismissError   []string `toml:"dismiss_error"`
 	CancelInput    []string `toml:"cancel_input"`
@@ -123,6 +124,7 @@ func (kb *KeyBindingsConfig) actions() []keyBindingAction {
 		{"previous_record", &kb.PreviousRecord},
 		{"next_record", &kb.NextRecord},
 		{"copy_record", &kb.CopyRecord},
+		{"speak_record", &kb.SpeakRecord},
 		{"retry", &kb.Retry},
 		{"dismiss_error", &kb.DismissError},
 		{"cancel_input", &kb.CancelInput},
@@ -362,10 +364,17 @@ type OCRConfig struct {
 	Baidu        BaiduOCRConfig `toml:"baidu"`
 }
 
+// TTSConfig configures local text-to-speech playback via an external command.
+// An empty Command disables TTS.
+type TTSConfig struct {
+	Command []string `toml:"command"`
+}
+
 type Config struct {
 	Provider    ProviderConfig    `toml:"provider"`
 	Translation TranslationConfig `toml:"translation"`
 	OCR         OCRConfig         `toml:"ocr"`
+	TTS         TTSConfig         `toml:"tts"`
 	Navigation  NavigationConfig  `toml:"navigation"`
 	KeyBindings KeyBindingsConfig `toml:"keybindings"`
 	Appearance  AppearanceConfig  `toml:"appearance"`
@@ -478,6 +487,13 @@ timeout = 30
 base_url = "https://aip.baidubce.com"
 api_key_env = "BAIDU_OCR_API_KEY"
 secret_key_env = "BAIDU_OCR_SECRET_KEY"
+
+[tts]
+# Local TTS command to speak the active record's English text (argv list,
+# executed directly without a shell; text is piped to stdin). Leading "~/"
+# is expanded to your home directory. Empty list disables TTS.
+# command = ["~/.config/niri/scripts/speak-selected-silent.sh", "-"]
+command = []
 
 [navigation]
 # When true, after manually scrolling the viewport, pressing previous_record (h)
@@ -594,6 +610,7 @@ goto_bottom = ["end", "G"]
 previous_record = ["h"]
 next_record = ["l"]
 copy_record = ["c"]
+speak_record = [".", "。"]
 retry = ["r"]
 dismiss_error = ["esc"]
 cancel_input = ["esc"]
@@ -793,6 +810,7 @@ func (c *Config) Normalize() {
 	c.normalizeProvider()
 	c.normalizeTranslation()
 	c.normalizeOCR()
+	c.normalizeTTS()
 
 	if c.SocketPath == "" {
 		c.SocketPath = defaultSocketPath()
@@ -882,6 +900,30 @@ func (c *Config) normalizeOCR() {
 	}
 }
 
+// normalizeTTS collapses an empty command slice to nil (so omitted [tts] and
+// explicit command = [] produce identical normalized configs and fingerprints)
+// and expands leading "~" or "~/" on command elements without mutating any
+// shared backing array.
+func (c *Config) normalizeTTS() {
+	if len(c.TTS.Command) == 0 {
+		c.TTS.Command = nil
+		return
+	}
+	home, err := os.UserHomeDir()
+	expanded := make([]string, len(c.TTS.Command))
+	for i, arg := range c.TTS.Command {
+		if err == nil && home != "" {
+			if arg == "~" {
+				arg = home
+			} else if strings.HasPrefix(arg, "~/") {
+				arg = filepath.Join(home, arg[2:])
+			}
+		}
+		expanded[i] = arg
+	}
+	c.TTS.Command = expanded
+}
+
 // Valid provider and OCR provider types. Kept as explicit lists so Validate
 // and the runtime's provider switch cannot drift apart silently.
 var (
@@ -934,6 +976,9 @@ func (c Config) Validate() error {
 	if c.Translation.TargetLang == "" {
 		return fmt.Errorf("translation.target_lang must not be empty (use \"auto\" or a language code)")
 	}
+	if len(c.TTS.Command) > 0 && strings.TrimSpace(c.TTS.Command[0]) == "" {
+		return fmt.Errorf("tts.command[0] must not be empty")
+	}
 	if err := c.KeyBindings.Validate(); err != nil {
 		return err
 	}
@@ -963,6 +1008,7 @@ func DefaultKeyBindings() KeyBindingsConfig {
 		PreviousRecord: []string{"h"},
 		NextRecord:     []string{"l"},
 		CopyRecord:     []string{"c"},
+		SpeakRecord:    []string{".", "。"},
 		Retry:          []string{"r"},
 		DismissError:   []string{"esc"},
 		CancelInput:    []string{"esc"},
@@ -1030,16 +1076,17 @@ type fingerprintInput struct {
 	Google         *GoogleConfig         `json:"google,omitempty"`
 	DeepL          *DeepLConfig          `json:"deepl,omitempty"`
 	LibreTranslate *LibreTranslateConfig `json:"libretranslate,omitempty"`
-	// Appearance and keybindings are part of the fingerprint: a client whose
-	// TUI would render or bind keys differently from the running server must
-	// not attach to it. The translation system prompt is part of it too: it
-	// is fixed in the provider at server start-up, so a client with a
-	// different prompt must not reuse that server. Translation languages are
-	// deliberately excluded — they are per-invocation settings, sent with
-	// every request, not provider identity.
+	// Appearance, keybindings, navigation, and TTS are part of the fingerprint:
+	// a client whose TUI would render, bind keys, or speak text differently
+	// from the running server must not attach to it. The translation system
+	// prompt is part of it too: it is fixed in the provider at server start-up,
+	// so a client with a different prompt must not reuse that server.
+	// Translation languages are deliberately excluded — they are per-invocation
+	// settings, sent with every request, not provider identity.
 	Appearance  AppearanceConfig  `json:"appearance"`
 	KeyBindings KeyBindingsConfig `json:"keybindings"`
 	Navigation  NavigationConfig  `json:"navigation"`
+	TTS         TTSConfig         `json:"tts"`
 	// TranslationSystemPrompt is the resolved translation.system_prompt.
 	TranslationSystemPrompt string `json:"translation_system_prompt"`
 }
@@ -1068,6 +1115,7 @@ func (c Config) Fingerprint() string {
 		Appearance:              c.Appearance,
 		KeyBindings:             c.KeyBindings,
 		Navigation:              c.Navigation,
+		TTS:                     c.TTS,
 		TranslationSystemPrompt: c.Translation.SystemPrompt,
 	}
 

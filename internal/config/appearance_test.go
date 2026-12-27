@@ -119,7 +119,7 @@ func TestDefaultAppearanceMatchesOriginalStyles(t *testing.T) {
 
 // --- Key binding defaults ---------------------------------------------------
 
-// TestDefaultKeyBindingsPinAllActions pins all 16 configurable actions to
+// TestDefaultKeyBindingsPinAllActions pins all 17 configurable actions to
 // their documented defaults.
 func TestDefaultKeyBindingsPinAllActions(t *testing.T) {
 	kb := DefaultKeyBindings()
@@ -135,6 +135,7 @@ func TestDefaultKeyBindingsPinAllActions(t *testing.T) {
 		"previous_record": {"h"},
 		"next_record":     {"l"},
 		"copy_record":     {"c"},
+		"speak_record":    {".", "。"},
 		"retry":           {"r"},
 		"dismiss_error":   {"esc"},
 		"cancel_input":    {"esc"},
@@ -154,6 +155,7 @@ func TestDefaultKeyBindingsPinAllActions(t *testing.T) {
 		"previous_record": kb.PreviousRecord,
 		"next_record":     kb.NextRecord,
 		"copy_record":     kb.CopyRecord,
+		"speak_record":    kb.SpeakRecord,
 		"retry":           kb.Retry,
 		"dismiss_error":   kb.DismissError,
 		"cancel_input":    kb.CancelInput,
@@ -161,8 +163,8 @@ func TestDefaultKeyBindingsPinAllActions(t *testing.T) {
 		"copy_selection":  kb.CopySelection,
 	}
 
-	if len(got) != 16 {
-		t.Fatalf("configurable actions = %d, want 16", len(got))
+	if len(got) != 17 || len(kb.actions()) != 17 {
+		t.Fatalf("configurable actions = %d (actions()=%d), want 17", len(got), len(kb.actions()))
 	}
 	for name, wantKeys := range want {
 		gotKeys := got[name]
@@ -304,12 +306,15 @@ quit = ["x"]
 	if resolved.PreviousRecord[0] != "h" {
 		t.Errorf("previous_record resolved = %v, want default %v", resolved.PreviousRecord, defaults.PreviousRecord)
 	}
+	if len(resolved.SpeakRecord) != len(defaults.SpeakRecord) || resolved.SpeakRecord[0] != "." || resolved.SpeakRecord[1] != "。" {
+		t.Errorf("speak_record resolved = %v, want default %v", resolved.SpeakRecord, defaults.SpeakRecord)
+	}
 }
 
 // --- Validation -------------------------------------------------------------
 
 // TestKeyBindingsValidateRejectsEachEmptyAction proves that every one of the
-// 16 actions rejects an empty binding list, with the action named in the
+// 17 actions rejects an empty binding list, with the action named in the
 // error, while cross-action overlaps stay legal.
 func TestKeyBindingsValidateRejectsEachEmptyAction(t *testing.T) {
 	cases := []struct {
@@ -327,6 +332,7 @@ func TestKeyBindingsValidateRejectsEachEmptyAction(t *testing.T) {
 		{"previous_record", func(kb *KeyBindingsConfig) { kb.PreviousRecord = nil }},
 		{"next_record", func(kb *KeyBindingsConfig) { kb.NextRecord = nil }},
 		{"copy_record", func(kb *KeyBindingsConfig) { kb.CopyRecord = nil }},
+		{"speak_record", func(kb *KeyBindingsConfig) { kb.SpeakRecord = nil }},
 		{"retry", func(kb *KeyBindingsConfig) { kb.Retry = nil }},
 		{"dismiss_error", func(kb *KeyBindingsConfig) { kb.DismissError = nil }},
 		{"cancel_input", func(kb *KeyBindingsConfig) { kb.CancelInput = nil }},
@@ -413,6 +419,14 @@ func TestFingerprintCoversAppearanceAndKeyBindings(t *testing.T) {
 		}
 	})
 
+	t.Run("speak_record keybinding changes fingerprint", func(t *testing.T) {
+		other := DefaultConfig()
+		other.KeyBindings.SpeakRecord = []string{"s"}
+		if base.Fingerprint() == other.Fingerprint() {
+			t.Error("speak_record keybinding change did not change the fingerprint")
+		}
+	})
+
 	t.Run("navigation follow_viewport changes fingerprint", func(t *testing.T) {
 		other := DefaultConfig()
 		other.Navigation.FollowViewport = false
@@ -475,7 +489,12 @@ func TestCreatedDefaultConfigRoundTripsNewSections(t *testing.T) {
 	if err := cfg.KeyBindings.Validate(); err != nil {
 		t.Errorf("template keybindings invalid: %v", err)
 	}
-	if got := cfg.ResolveKeyBindings(); got.Quit[0] != "q" || got.CopySelection[0] != "ctrl+shift+c" || got.CopyRecord[0] != "c" {
-		t.Errorf("template keybindings resolve to %v / %v / %v, want defaults", got.Quit, got.CopySelection, got.CopyRecord)
+	if cfg.TTS.Command != nil {
+		t.Errorf("template tts.command = %v, want nil (disabled)", cfg.TTS.Command)
+	}
+	if got := cfg.ResolveKeyBindings(); got.Quit[0] != "q" || got.CopySelection[0] != "ctrl+shift+c" || got.CopyRecord[0] != "c" ||
+		len(got.SpeakRecord) != 2 || got.SpeakRecord[0] != "." || got.SpeakRecord[1] != "。" {
+		t.Errorf("template keybindings resolve to %v / %v / %v / %v, want defaults",
+			got.Quit, got.CopySelection, got.CopyRecord, got.SpeakRecord)
 	}
 }

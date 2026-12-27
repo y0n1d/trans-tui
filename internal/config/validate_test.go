@@ -103,6 +103,9 @@ base_url = "https://example.invalid"
 api_key_env = "A"
 secret_key_env = "S"
 
+[tts]
+command = ["/usr/bin/echo", "-"]
+
 [navigation]
 follow_viewport = false
 
@@ -123,6 +126,7 @@ bold = true
 [keybindings]
 quit = ["q"]
 copy_record = ["c"]
+speak_record = [".", "。"]
 `))
 	if err != nil {
 		t.Fatalf("Load rejected a fully-populated valid config: %v", err)
