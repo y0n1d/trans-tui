@@ -12,7 +12,7 @@
 - **stdin 管道** — `echo "text" | trans-tui`，方便脚本和管道使用
 - **交互式输入** — `trans-tui -i` 在 TUI 中打开输入面板
 - **鼠标选择** — 在 TUI 中选择翻译文本，通过 OSC52 自动复制到剪贴板
-- **可插拔 Provider** — 支持 OpenAI 兼容、Google Translate、DeepL、LibreTranslate
+- **可插拔 Provider** — 支持 OpenAI 兼容（含无密钥本地服务）、Google Translate、DeepL、LibreTranslate、本地 `command` 以及自动降级 `[provider.fallback]`
 - **自动语言检测** — 中文输入翻译为英文，其他语言翻译为中文
 - **OCR 伴侣 CLI** — `trans-ocr` 从图片中提取文本，通过管道传入 `trans-tui`
 
@@ -155,10 +155,48 @@ system message。trans-tui 按以下顺序构造最终的 system message：
 ```
 
 省略该字段（或设为 `""`）时使用内置默认 prompt，因此现有配置行为逐字节不变。
-该字段只对接受 LLM system prompt 的 provider 生效，目前是 `openai-compatible`；
-`google`、`deepl`、`libretranslate` 使用结构化翻译 API，会忽略它。prompt 在
-server 启动时就固定在 provider 中，因此参与配置 fingerprint：修改 prompt 后
-需要停止正在运行的 trans-tui server，下次调用会以新 prompt 启动新的 server。
+该字段只对接受 LLM system prompt 的 provider 生效，目前是 `openai-compatible`
+（包括将其用作 `[provider.fallback]` 时）；`google`、`deepl`、`libretranslate`
+与 `command` 会忽略它。prompt 在 server 启动时就固定在 provider 中，因此参与配置
+fingerprint：修改 prompt 后需要停止正在运行的 trans-tui server，下次调用会以新
+prompt 启动新的 server。
+
+#### `[provider.fallback]`
+
+可以在 `[provider.fallback]` 下配置可选的降级（fallback）provider，使
+`trans-tui` 在主 provider 不可用（例如断网或远端故障）时自动切换到本地或备用后端：
+
+```toml
+[provider.fallback]
+type = "command"
+timeout = 30
+proxy = false
+
+[provider.fallback.command]
+command = ["~/.local/bin/argos-translate.sh"]
+model = "argos"
+```
+
+也可以降级到本地无密钥 OpenAI 兼容服务（如 `llama-server` / Ollama）：
+
+```toml
+[provider.fallback]
+type = "openai-compatible"
+api_key_env = ""
+timeout = 30
+proxy = false
+
+[provider.fallback.openai]
+base_url = "http://127.0.0.1:11434/v1"
+model = "qwen2.5:3b"
+```
+
+自动降级行为：
+
+- **触发条件** — 网络/连接失败、请求超时，以及瞬态服务端或限流错误（`5xx`、`408`、`429`）。
+- **跳过条件** — 用户主动取消或被更新请求取代（superseded）、缺少 API key，以及不可重试的鉴权/客户端错误（`401`、`403`、`400`）。
+- **界面标识** — 通过 fallback 产出的译文会在卡片底部边框的模型标签后显示 `(fallback)`（例如 `argos (fallback)`）。
+- **配置指纹** — `[provider.fallback]` 参与 IPC 配置 fingerprint，降级配置不同的客户端不会附着到正在运行的 server 上。省略 `[provider.fallback]`（或保持 `type = ""`）即关闭降级。
 
 ### 按键绑定
 
@@ -237,10 +275,42 @@ duration_ms = 1500
 
 | 类型 | 环境变量 | 说明 |
 |------|---------|------|
-| `openai-compatible` | `OPENAI_API_KEY` | 默认。支持 OpenAI、DeepSeek、SiliconFlow 等 |
+| `openai-compatible` | `OPENAI_API_KEY`（或 `""`） | 默认。支持 OpenAI、DeepSeek、SiliconFlow 等；显式设置 `api_key_env = ""` 可对接本地无密钥服务（`llama-server` / Ollama） |
 | `google` | `GOOGLE_TRANSLATE_API_KEY` | Google Cloud Translation API |
 | `deepl` | `DEEPL_API_KEY` | 免费版：`api-free.deepl.com`，专业版：`api.deepl.com` |
 | `libretranslate` | （可选） | 自托管。在 `[provider.libretranslate]` 中设置 `base_url` |
+| `command` | （不使用） | 本地命令 provider（离线脚本/CLI，参见 `contrib/argos-translate.sh`） |
+
+### 无密钥本地 `openai-compatible`
+
+当 `openai-compatible` 省略 `api_key_env` 时，默认读取 `OPENAI_API_KEY`。如需连接
+无需鉴权的本地 OpenAI 兼容服务（例如 `llama-server` 或 Ollama），显式配置
+`api_key_env = ""` 即可 —— `trans-tui` 会跳过环境变量检查，且不发送
+`Authorization` 请求头。
+
+### 本地 `command` Provider
+
+`command` provider 通过 `os/exec` 直接执行参数列表（不经过 shell；元素开头的
+`~/` 会展开为 `$HOME`）：
+
+```toml
+[provider]
+type = "command"
+timeout = 30
+
+[provider.command]
+command = ["~/.local/bin/argos-translate.sh"]
+model = "argos"
+```
+
+进程契约：
+
+- **stdin** — 传入待翻译原文并关闭写入（EOF）。
+- **环境变量** — 传入 `TRANS_SOURCE_LANG` 和 `TRANS_TARGET_LANG`（例如 `auto`、`en`、`zh`）。
+- **stdout** — 输出译文（会去除首尾空白；空输出或非零退出码视为翻译失败）。
+- **`model`（可选）** — 显示在卡片底部边框的模型名称；省略时默认取 `command[0]` 的文件名（basename）。
+
+仓库内置了开箱即用的本地离线中英互译（`en <-> zh`）Argos Translate 封装脚本：`contrib/argos-translate.sh`。
 
 ## 架构
 
