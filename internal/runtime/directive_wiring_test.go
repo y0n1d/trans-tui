@@ -148,8 +148,8 @@ func TestIPCInlineDirectiveEnabledAndDisabled(t *testing.T) {
 		if userPrompt != "你好世界" {
 			t.Errorf("LLM user prompt = %q, want cleaned %q", userPrompt, "你好世界")
 		}
-		if !strings.Contains(sysPrompt, "Translate to ja") {
-			t.Errorf("LLM system prompt = %q, want substring %q", sysPrompt, "Translate to ja")
+		if !strings.Contains(sysPrompt, "Target language: ja") {
+			t.Errorf("LLM system prompt = %q, want substring %q", sysPrompt, "Target language: ja")
 		}
 		if !strings.Contains(sysPrompt, "简写") {
 			t.Errorf("LLM system prompt = %q, want instruction %q", sysPrompt, "简写")
@@ -437,7 +437,7 @@ directive_delimiter = "||"
 		if userPrompt != "你好" {
 			t.Errorf("userPrompt = %q, want %q", userPrompt, "你好")
 		}
-		if !strings.Contains(sysPrompt, "Translate to ja") || !strings.Contains(sysPrompt, "简写") {
+		if !strings.Contains(sysPrompt, "Target language: ja") || !strings.Contains(sysPrompt, "简写") {
 			t.Errorf("sysPrompt = %q, want ja + 简写", sysPrompt)
 		}
 		<-ipcCh

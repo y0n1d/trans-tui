@@ -83,14 +83,29 @@ func buildSystemPrompt(basePrompt string, req TranslationRequest) string {
 	if req.SourceLang != "" && req.SourceLang != "auto" {
 		fmt.Fprintf(&sb, " The source language is %s.", req.SourceLang)
 	}
-	if req.TargetLang != "" && req.TargetLang != "auto" {
-		fmt.Fprintf(&sb, " Translate to %s.", req.TargetLang)
-	}
-	if instr := strings.TrimSpace(req.Instruction); instr != "" {
-		fmt.Fprintf(&sb, " Follow this additional user instruction (it takes priority for style, brevity, or target language nuances): %s.", instr)
+
+	instr := strings.TrimSpace(req.Instruction)
+	if instr == "" {
+		if req.TargetLang != "" && req.TargetLang != "auto" {
+			fmt.Fprintf(&sb, " Translate to %s.", req.TargetLang)
+		}
+		sb.WriteString(" Return ONLY the translated text, nothing else.")
+		return sb.String()
 	}
 
-	sb.WriteString(" Return ONLY the translated text, nothing else.")
+	target := req.TargetLang
+	if target != "" && target != "auto" {
+		isTargetOverride := req.DefaultTargetLang != "" && !strings.EqualFold(target, req.DefaultTargetLang)
+		if isTargetOverride {
+			fmt.Fprintf(&sb, " Target language: %s (if the source text is already in %s, rewrite it in %s according to the user instruction). Follow this user instruction strictly: %s.", target, target, target, instr)
+		} else {
+			fmt.Fprintf(&sb, " Default target language: %s, unless the user instruction specifies another target language or asks to rewrite/expand in the same language. Follow this user instruction strictly (it overrides the default target language, style, tone, and length): %s.", target, instr)
+		}
+	} else {
+		fmt.Fprintf(&sb, " Follow this user instruction strictly: %s.", instr)
+	}
+
+	sb.WriteString(" Return ONLY the resulting text, nothing else.")
 	return sb.String()
 }
 

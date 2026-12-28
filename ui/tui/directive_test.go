@@ -51,6 +51,16 @@ func TestInputModeDirectiveLivePreview(t *testing.T) {
 			wantSub: "Target: ja · Directive: 扩写 (online)",
 		},
 		{
+			name:    "suffix chinese target language with cjk instruction",
+			input:   "你好 | 加长中文",
+			wantSub: "Target: zh · Directive: 加长 (online)",
+		},
+		{
+			name:    "suffix ascii target language with cjk instruction",
+			input:   "你好 | 加长ja",
+			wantSub: "Target: ja · Directive: 加长 (online)",
+		},
+		{
 			name:    "custom multi-char delimiter matches",
 			delim:   "||",
 			input:   "你好 || ja",
@@ -396,6 +406,160 @@ func TestSubmitUnspacedASCIICodeCJKDirective(t *testing.T) {
 	if text, ok := m.selectSpeakText(); ok {
 		t.Errorf("selectSpeakText() = (%q, true), want (_, false) for Japanese target", text)
 	}
+}
+
+func TestSubmitSuffixTargetLanguageDirective(t *testing.T) {
+	t.Run("suffix chinese target language updates header and request fields", func(t *testing.T) {
+		stub := &stubTranslator{result: translator.TranslationResult{
+			Translation: "你好，很高兴认识你，希望你今天过得愉快。",
+			Provider:    "openai-compatible",
+			Model:       "gpt-4o-mini",
+			TargetLang:  "zh",
+		}}
+		svc := core.NewService(stub)
+		m := newDirectiveInputModel(t, svc, 80, 24)
+		m.textArea.SetValue("你好 | 加长中文")
+
+		m, cmd := mustUpdate(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+		if cmd == nil {
+			t.Fatal("Enter must return translation command")
+		}
+
+		res, ok := cmd().(core.TranslationResultMsg)
+		if !ok {
+			t.Fatalf("expected core.TranslationResultMsg")
+		}
+		reqs := stub.recorded()
+		if len(reqs) != 1 {
+			t.Fatalf("requests = %d, want 1", len(reqs))
+		}
+		if reqs[0].Text != "你好" || reqs[0].TargetLang != "zh" || reqs[0].DefaultTargetLang != "en" || reqs[0].Instruction != "加长" {
+			t.Fatalf("req = %+v, want Text=你好 TargetLang=zh DefaultTargetLang=en Instruction=加长", reqs[0])
+		}
+
+		m, _ = mustUpdate(t, m, res)
+		if len(m.Records) != 1 {
+			t.Fatalf("records = %d, want 1", len(m.Records))
+		}
+		rec := m.Records[0]
+		if rec.TargetLang != "zh" || rec.Directive != "加长中文" || rec.DirectiveIgnored {
+			t.Fatalf("record = %+v, unexpected directive fields", rec)
+		}
+
+		card := m.renderRecordHighlighted(rec, 80, 0)
+		topLine := xansi.Strip(strings.Split(card, "\n")[0])
+		if !strings.Contains(topLine, "[auto] → [zh] · 加长") {
+			t.Errorf("top border = %q, want %q", topLine, "[auto] → [zh] · 加长")
+		}
+		if strings.Contains(topLine, "[en]") || strings.Contains(topLine, "加长中文") {
+			t.Errorf("top border = %q, must not show fallback [en] or duplicate 加长中文", topLine)
+		}
+	})
+
+	t.Run("suffix ascii target language updates header and gates TTS", func(t *testing.T) {
+		stub := &stubTranslator{result: translator.TranslationResult{
+			Translation: "こんにちは、お元気ですか。",
+			Provider:    "openai-compatible",
+			Model:       "gpt-4o-mini",
+			TargetLang:  "ja",
+		}}
+		svc := core.NewService(stub)
+		m := newDirectiveInputModel(t, svc, 80, 24)
+		m.textArea.SetValue("你好 | 加长ja")
+
+		m, cmd := mustUpdate(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+		if cmd == nil {
+			t.Fatal("Enter must return translation command")
+		}
+
+		res, ok := cmd().(core.TranslationResultMsg)
+		if !ok {
+			t.Fatalf("expected core.TranslationResultMsg")
+		}
+		reqs := stub.recorded()
+		if len(reqs) != 1 {
+			t.Fatalf("requests = %d, want 1", len(reqs))
+		}
+		if reqs[0].Text != "你好" || reqs[0].TargetLang != "ja" || reqs[0].DefaultTargetLang != "en" || reqs[0].Instruction != "加长" {
+			t.Fatalf("req = %+v, want Text=你好 TargetLang=ja DefaultTargetLang=en Instruction=加长", reqs[0])
+		}
+
+		m, _ = mustUpdate(t, m, res)
+		if len(m.Records) != 1 {
+			t.Fatalf("records = %d, want 1", len(m.Records))
+		}
+		rec := m.Records[0]
+		if rec.TargetLang != "ja" || rec.Directive != "加长ja" || rec.DirectiveIgnored {
+			t.Fatalf("record = %+v, unexpected directive fields", rec)
+		}
+
+		card := m.renderRecordHighlighted(rec, 80, 0)
+		topLine := xansi.Strip(strings.Split(card, "\n")[0])
+		if !strings.Contains(topLine, "[auto] → [ja] · 加长") {
+			t.Errorf("top border = %q, want %q", topLine, "[auto] → [ja] · 加长")
+		}
+		if strings.Contains(topLine, "[en]") || strings.Contains(topLine, "加长ja") {
+			t.Errorf("top border = %q, must not show fallback [en] or duplicate 加长ja", topLine)
+		}
+
+		// English TTS must recognize TargetLang="ja" and refuse speaking Japanese output.
+		if text, ok := m.selectSpeakText(); ok {
+			t.Errorf("selectSpeakText() = (%q, true), want (_, false) for Japanese target", text)
+		}
+	})
+
+	t.Run("offline fallback on suffix directive keeps full directive ignored", func(t *testing.T) {
+		stub := &stubTranslator{result: translator.TranslationResult{
+			Translation:      "Hello",
+			Provider:         "command",
+			Model:            "argos",
+			TargetLang:       "en",
+			UsedFallback:     true,
+			DirectiveIgnored: true,
+			DirectiveNotice:  "offline fallback: directive ignored",
+		}}
+		svc := core.NewService(stub)
+		m := newDirectiveInputModel(t, svc, 80, 24)
+		m.textArea.SetValue("你好 | 加长中文")
+
+		m, cmd := mustUpdate(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+		if cmd == nil {
+			t.Fatal("Enter must return translation command")
+		}
+
+		res, ok := cmd().(core.TranslationResultMsg)
+		if !ok {
+			t.Fatalf("expected core.TranslationResultMsg")
+		}
+		reqs := stub.recorded()
+		if len(reqs) != 1 {
+			t.Fatalf("requests = %d, want 1", len(reqs))
+		}
+		if reqs[0].TargetLang != "zh" || reqs[0].DefaultTargetLang != "en" || reqs[0].Instruction != "加长" {
+			t.Fatalf("req = %+v, want TargetLang=zh DefaultTargetLang=en Instruction=加长", reqs[0])
+		}
+
+		m, tickCmd := mustUpdate(t, m, res)
+		if tickCmd == nil {
+			t.Fatal("offline fallback with DirectiveIgnored must schedule expiry tick command")
+		}
+		if len(m.Records) != 1 {
+			t.Fatalf("records = %d, want 1", len(m.Records))
+		}
+		rec := m.Records[0]
+		if rec.TargetLang != "en" || rec.Directive != "加长中文" || !rec.DirectiveIgnored {
+			t.Fatalf("record = %+v, unexpected fallback fields", rec)
+		}
+
+		card := m.renderRecordHighlighted(rec, 80, 0)
+		topLine := xansi.Strip(strings.Split(card, "\n")[0])
+		if !strings.Contains(topLine, "[auto] → [en] · 加长中文 (ignored)") {
+			t.Errorf("top border = %q, want %q", topLine, "[auto] → [en] · 加长中文 (ignored)")
+		}
+		if !strings.Contains(m.renderStatusBar(), "offline fallback: directive ignored") {
+			t.Errorf("status bar = %q, want offline fallback notice", m.renderStatusBar())
+		}
+	})
 }
 
 func TestInitialTranslationDirectiveGating(t *testing.T) {
