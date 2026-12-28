@@ -20,9 +20,10 @@ type ParsedInput struct {
 }
 
 type langAlias struct {
-	alias           string
-	code            string
-	allowZhJoiner   bool // true for 2+ rune Chinese language names (allows 并/且 directly after)
+	alias            string
+	code             string
+	allowZhJoiner    bool // true for 2+ rune Chinese language names (allows 并/且 directly after)
+	allowCJKBoundary bool // true for ASCII language codes/names that allow CJK script directly after without whitespace
 }
 
 // langAliases is ordered longest-byte-length first so more specific tokens
@@ -42,30 +43,30 @@ var langAliases = []langAlias{
 	{alias: "繁体中文", code: "zh-TW", allowZhJoiner: true},
 
 	// 3 Chinese chars (9 bytes) & long ASCII names (10 bytes)
-	{alias: "portuguese", code: "pt"},
-	{alias: "vietnamese", code: "vi"},
+	{alias: "portuguese", code: "pt", allowCJKBoundary: true},
+	{alias: "vietnamese", code: "vi", allowCJKBoundary: true},
 	{alias: "越南语", code: "vi", allowZhJoiner: true},
 	{alias: "越南文", code: "vi", allowZhJoiner: true},
 
 	// 8 bytes
-	{alias: "japanese", code: "ja"},
+	{alias: "japanese", code: "ja", allowCJKBoundary: true},
 
 	// 7 bytes
-	{alias: "english", code: "en"},
-	{alias: "chinese", code: "zh"},
-	{alias: "spanish", code: "es"},
-	{alias: "russian", code: "ru"},
-	{alias: "italian", code: "it"},
-	{alias: "zh-hans", code: "zh"},
-	{alias: "zh_hans", code: "zh"},
-	{alias: "zh-hant", code: "zh-TW"},
-	{alias: "zh_hant", code: "zh-TW"},
+	{alias: "english", code: "en", allowCJKBoundary: true},
+	{alias: "chinese", code: "zh", allowCJKBoundary: true},
+	{alias: "spanish", code: "es", allowCJKBoundary: true},
+	{alias: "russian", code: "ru", allowCJKBoundary: true},
+	{alias: "italian", code: "it", allowCJKBoundary: true},
+	{alias: "zh-hans", code: "zh", allowCJKBoundary: true},
+	{alias: "zh_hans", code: "zh", allowCJKBoundary: true},
+	{alias: "zh-hant", code: "zh-TW", allowCJKBoundary: true},
+	{alias: "zh_hant", code: "zh-TW", allowCJKBoundary: true},
 
 	// 2 Chinese chars (6 bytes) & 6-byte ASCII names
-	{alias: "korean", code: "ko"},
-	{alias: "french", code: "fr"},
-	{alias: "german", code: "de"},
-	{alias: "arabic", code: "ar"},
+	{alias: "korean", code: "ko", allowCJKBoundary: true},
+	{alias: "french", code: "fr", allowCJKBoundary: true},
+	{alias: "german", code: "de", allowCJKBoundary: true},
+	{alias: "arabic", code: "ar", allowCJKBoundary: true},
 	{alias: "英语", code: "en", allowZhJoiner: true},
 	{alias: "英文", code: "en", allowZhJoiner: true},
 	{alias: "中文", code: "zh", allowZhJoiner: true},
@@ -85,13 +86,13 @@ var langAliases = []langAlias{
 	{alias: "泰文", code: "th", allowZhJoiner: true},
 
 	// 5 bytes
-	{alias: "zh-cn", code: "zh"},
-	{alias: "zh_cn", code: "zh"},
-	{alias: "zh-tw", code: "zh-TW"},
-	{alias: "zh_tw", code: "zh-TW"},
+	{alias: "zh-cn", code: "zh", allowCJKBoundary: true},
+	{alias: "zh_cn", code: "zh", allowCJKBoundary: true},
+	{alias: "zh-tw", code: "zh-TW", allowCJKBoundary: true},
+	{alias: "zh_tw", code: "zh-TW", allowCJKBoundary: true},
 
 	// 4 bytes
-	{alias: "thai", code: "th"},
+	{alias: "thai", code: "th", allowCJKBoundary: true},
 
 	// 1 Chinese char (3 bytes) — require strict boundary (no 并/且 without separator)
 	{alias: "英", code: "en"},
@@ -109,20 +110,22 @@ var langAliases = []langAlias{
 	{alias: "越", code: "vi"},
 
 	// 2-byte ISO/short codes
-	{alias: "en", code: "en"},
-	{alias: "zh", code: "zh"},
-	{alias: "ja", code: "ja"},
-	{alias: "jp", code: "ja"},
-	{alias: "ko", code: "ko"},
-	{alias: "kr", code: "ko"},
-	{alias: "fr", code: "fr"},
-	{alias: "de", code: "de"},
-	{alias: "es", code: "es"},
-	{alias: "ru", code: "ru"},
-	{alias: "pt", code: "pt"},
+	// Keep allowCJKBoundary false on it/ar/vi to avoid collisions with common
+	// unspaced Chinese tech phrases such as IT术语, AR眼镜, and vi编辑器.
+	{alias: "en", code: "en", allowCJKBoundary: true},
+	{alias: "zh", code: "zh", allowCJKBoundary: true},
+	{alias: "ja", code: "ja", allowCJKBoundary: true},
+	{alias: "jp", code: "ja", allowCJKBoundary: true},
+	{alias: "ko", code: "ko", allowCJKBoundary: true},
+	{alias: "kr", code: "ko", allowCJKBoundary: true},
+	{alias: "fr", code: "fr", allowCJKBoundary: true},
+	{alias: "de", code: "de", allowCJKBoundary: true},
+	{alias: "es", code: "es", allowCJKBoundary: true},
+	{alias: "ru", code: "ru", allowCJKBoundary: true},
+	{alias: "pt", code: "pt", allowCJKBoundary: true},
 	{alias: "it", code: "it"},
 	{alias: "ar", code: "ar"},
-	{alias: "th", code: "th"},
+	{alias: "th", code: "th", allowCJKBoundary: true},
 	{alias: "vi", code: "vi"},
 }
 
@@ -169,7 +172,7 @@ func ParseDirective(input, delimiter string) ParsedInput {
 		if left == "" || right == "" {
 			return ParsedInput{Text: strings.TrimSpace(input)}
 		}
-		targetLang, instruction := parseDirectiveBody(right)
+		targetLang, instruction := ParseDirectiveBody(right)
 		return ParsedInput{
 			Text:         left,
 			RawDirective: right,
@@ -234,7 +237,7 @@ func ParseDirective(input, delimiter string) ParsedInput {
 		return ParsedInput{Text: strings.TrimSpace(unescaped)}
 	}
 
-	targetLang, instruction := parseDirectiveBody(right)
+	targetLang, instruction := ParseDirectiveBody(right)
 	return ParsedInput{
 		Text:         left,
 		RawDirective: right,
@@ -244,7 +247,10 @@ func ParseDirective(input, delimiter string) ParsedInput {
 	}
 }
 
-func parseDirectiveBody(raw string) (targetLang, instruction string) {
+// ParseDirectiveBody parses raw directive text (the suffix after a directive
+// delimiter) into an optional canonical target language code and remaining
+// free-form instruction.
+func ParseDirectiveBody(raw string) (targetLang, instruction string) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return "", ""
@@ -289,14 +295,14 @@ func matchLangAlias(s string) (code, rest string, ok bool) {
 			continue
 		}
 		tail := s[len(entry.alias):]
-		if hasCleanLangBoundary(tail, entry.allowZhJoiner) {
+		if hasCleanLangBoundary(tail, entry) {
 			return entry.code, tail, true
 		}
 	}
 	return "", "", false
 }
 
-func hasCleanLangBoundary(rest string, allowZhJoiner bool) bool {
+func hasCleanLangBoundary(rest string, entry langAlias) bool {
 	if rest == "" {
 		return true
 	}
@@ -304,14 +310,23 @@ func hasCleanLangBoundary(rest string, allowZhJoiner bool) bool {
 	if unicode.IsSpace(r) {
 		return true
 	}
-	switch r {
-	case ',', '，', ';', '；', ':', '：', '/', '|', '、':
+	if isDirectiveSep(r) {
 		return true
 	}
-	if allowZhJoiner && (r == '并' || r == '且') {
+	if entry.allowZhJoiner && (r == '并' || r == '且') {
+		return true
+	}
+	if entry.allowCJKBoundary && isCJKScriptRune(r) {
 		return true
 	}
 	return false
+}
+
+func isCJKScriptRune(r rune) bool {
+	return unicode.Is(unicode.Han, r) ||
+		unicode.Is(unicode.Hiragana, r) ||
+		unicode.Is(unicode.Katakana, r) ||
+		unicode.Is(unicode.Hangul, r)
 }
 
 func trimDirectiveConnector(rest string) string {

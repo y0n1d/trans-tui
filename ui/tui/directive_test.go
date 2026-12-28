@@ -46,6 +46,11 @@ func TestInputModeDirectiveLivePreview(t *testing.T) {
 			wantSub: "Target: ja · Directive: 简写 (online)",
 		},
 		{
+			name:    "unspaced ascii code and cjk instruction",
+			input:   "你好 | ja扩写",
+			wantSub: "Target: ja · Directive: 扩写 (online)",
+		},
+		{
 			name:    "custom multi-char delimiter matches",
 			delim:   "||",
 			input:   "你好 || ja",
@@ -232,8 +237,164 @@ func TestSubmitWithDirectiveStoresCleanedSourceBadgeAndSemanticMap(t *testing.T)
 		t.Errorf("rendered rows = %d != semRows = %d", got, len(m.semRows))
 	}
 	topLine := xansi.Strip(strings.Split(card, "\n")[0])
-	if !strings.Contains(topLine, "[auto] → [ja] · 日语 简写") {
-		t.Errorf("top border = %q, want directive badge", topLine)
+	if !strings.Contains(topLine, "[auto] → [ja] · 简写") {
+		t.Errorf("top border = %q, want deduplicated directive badge", topLine)
+	}
+	if strings.Contains(topLine, "日语 简写") {
+		t.Errorf("top border = %q, must not duplicate target language alias", topLine)
+	}
+}
+
+func TestTopBorderDirectiveDeduplication(t *testing.T) {
+	cases := []struct {
+		name     string
+		rec      core.TranslationRecord
+		wantSub  string
+		dontWant []string
+	}{
+		{
+			name: "target language only omits redundant badge",
+			rec: core.TranslationRecord{
+				SourceLang: "auto", TargetLang: "ja",
+				Source: "你好", Translation: "こんにちは",
+				Directive: "ja",
+			},
+			wantSub:  "[auto] → [ja]",
+			dontWant: []string{"·", "(ignored)"},
+		},
+		{
+			name: "unspaced ascii code and instruction deduplicates code",
+			rec: core.TranslationRecord{
+				SourceLang: "auto", TargetLang: "ja",
+				Source: "你好", Translation: "こんにちは、お元気ですか",
+				Directive: "ja扩写",
+			},
+			wantSub:  "[auto] → [ja] · 扩写",
+			dontWant: []string{"ja扩写", "(ignored)"},
+		},
+		{
+			name: "spaced chinese alias and instruction deduplicates alias",
+			rec: core.TranslationRecord{
+				SourceLang: "auto", TargetLang: "ja",
+				Source: "你好", Translation: "こんにちは",
+				Directive: "日语 简写",
+			},
+			wantSub:  "[auto] → [ja] · 简写",
+			dontWant: []string{"日语", "(ignored)"},
+		},
+		{
+			name: "instruction only keeps full directive",
+			rec: core.TranslationRecord{
+				SourceLang: "auto", TargetLang: "en",
+				Source: "你好", Translation: "Hi",
+				Directive: "简写",
+			},
+			wantSub:  "[auto] → [en] · 简写",
+			dontWant: []string{"(ignored)"},
+		},
+		{
+			name: "non-LLM online provider marks only remaining instruction ignored",
+			rec: core.TranslationRecord{
+				SourceLang: "auto", TargetLang: "ja",
+				Source: "你好", Translation: "こんにちは",
+				Directive:        "ja扩写",
+				DirectiveIgnored: true,
+			},
+			wantSub:  "[auto] → [ja] · 扩写 (ignored)",
+			dontWant: []string{"ja扩写"},
+		},
+		{
+			name: "offline fallback target-only directive keeps whole directive ignored",
+			rec: core.TranslationRecord{
+				SourceLang: "auto", TargetLang: "en",
+				Source: "你好", Translation: "Hello",
+				Directive:        "ja",
+				DirectiveIgnored: true,
+			},
+			wantSub: "[auto] → [en] · ja (ignored)",
+		},
+		{
+			name: "offline fallback target+instruction keeps whole directive ignored",
+			rec: core.TranslationRecord{
+				SourceLang: "auto", TargetLang: "en",
+				Source: "你好", Translation: "Hello",
+				Directive:        "ja扩写",
+				DirectiveIgnored: true,
+			},
+			wantSub: "[auto] → [en] · ja扩写 (ignored)",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := 80
+			m := Model{viewport: viewportForTest(w, 20)}
+			m.Records = []core.TranslationRecord{tc.rec}
+			m.buildSemanticMap(m.Records, w)
+
+			card := m.renderRecordHighlighted(tc.rec, w, 0)
+			topLine := xansi.Strip(strings.Split(card, "\n")[0])
+			if !strings.Contains(topLine, tc.wantSub) {
+				t.Errorf("top border = %q, want substring %q", topLine, tc.wantSub)
+			}
+			for _, bad := range tc.dontWant {
+				if strings.Contains(topLine, bad) {
+					t.Errorf("top border = %q, must not contain %q", topLine, bad)
+				}
+			}
+		})
+	}
+}
+
+func TestSubmitUnspacedASCIICodeCJKDirective(t *testing.T) {
+	stub := &stubTranslator{result: translator.TranslationResult{
+		Translation: "こんにちは、お元気ですか。",
+		Provider:    "openai-compatible",
+		Model:       "gpt-4o-mini",
+		TargetLang:  "ja",
+	}}
+	svc := core.NewService(stub)
+	m := newDirectiveInputModel(t, svc, 80, 24)
+	m.textArea.SetValue("你好 | ja扩写")
+
+	m, cmd := mustUpdate(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("Enter must return translation command")
+	}
+
+	res, ok := cmd().(core.TranslationResultMsg)
+	if !ok {
+		t.Fatalf("expected core.TranslationResultMsg")
+	}
+	reqs := stub.recorded()
+	if len(reqs) != 1 {
+		t.Fatalf("requests = %d, want 1", len(reqs))
+	}
+	if reqs[0].Text != "你好" || reqs[0].TargetLang != "ja" || reqs[0].DefaultTargetLang != "en" || reqs[0].Instruction != "扩写" {
+		t.Fatalf("req = %+v, want Text=你好 TargetLang=ja DefaultTargetLang=en Instruction=扩写", reqs[0])
+	}
+
+	m, _ = mustUpdate(t, m, res)
+	if len(m.Records) != 1 {
+		t.Fatalf("records = %d, want 1", len(m.Records))
+	}
+	rec := m.Records[0]
+	if rec.TargetLang != "ja" || rec.Directive != "ja扩写" || rec.DirectiveIgnored {
+		t.Fatalf("record = %+v, unexpected directive fields", rec)
+	}
+
+	card := m.renderRecordHighlighted(rec, 80, 0)
+	topLine := xansi.Strip(strings.Split(card, "\n")[0])
+	if !strings.Contains(topLine, "[auto] → [ja] · 扩写") {
+		t.Errorf("top border = %q, want %q", topLine, "[auto] → [ja] · 扩写")
+	}
+	if strings.Contains(topLine, "[en]") || strings.Contains(topLine, "ja扩写") {
+		t.Errorf("top border = %q, must not show fallback [en] or duplicate ja扩写", topLine)
+	}
+
+	// English TTS must recognize TargetLang="ja" and refuse speaking Japanese output.
+	if text, ok := m.selectSpeakText(); ok {
+		t.Errorf("selectSpeakText() = (%q, true), want (_, false) for Japanese target", text)
 	}
 }
 

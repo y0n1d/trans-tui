@@ -502,6 +502,15 @@ func TestParseDirective_FalsePositiveGuards(t *testing.T) {
 		"today style",
 		"中并简写", // single-char Chinese alias must NOT accept 并/且 without separator
 		"日且简写",
+		"IT术语",
+		"it行业词汇",
+		"AR眼镜",
+		"vi编辑器",
+		"java术语",
+		"en_US",
+		"english123",
+		"from中文",
+		"the中文",
 	}
 
 	for _, dir := range cases {
@@ -538,6 +547,49 @@ func TestParseDirective_FalsePositiveGuards(t *testing.T) {
 			if got.TargetLang != tc.wantLang || got.Instruction != tc.wantInst {
 				t.Errorf("directive %q: got (%q, %q), want (%q, %q)",
 					tc.dir, got.TargetLang, got.Instruction, tc.wantLang, tc.wantInst)
+			}
+		})
+	}
+}
+
+func TestParseDirective_ASCIICodeCJKBoundary(t *testing.T) {
+	cases := []struct {
+		dir      string
+		wantLang string
+		wantInst string
+	}{
+		{dir: "ja扩写", wantLang: "ja", wantInst: "扩写"},
+		{dir: "JA扩写", wantLang: "ja", wantInst: "扩写"},
+		{dir: "jp简写", wantLang: "ja", wantInst: "简写"},
+		{dir: "fr正式一点", wantLang: "fr", wantInst: "正式一点"},
+		{dir: "en口语化", wantLang: "en", wantInst: "口语化"},
+		{dir: "zh-TW简写", wantLang: "zh-TW", wantInst: "简写"},
+		{dir: "zh_cn更正式", wantLang: "zh", wantInst: "更正式"},
+		{dir: "japanese扩写", wantLang: "ja", wantInst: "扩写"},
+		{dir: "italian简写", wantLang: "it", wantInst: "简写"},
+		{dir: "arabic简写", wantLang: "ar", wantInst: "简写"},
+		{dir: "vietnamese简写", wantLang: "vi", wantInst: "简写"},
+		{dir: "jaもっと短く", wantLang: "ja", wantInst: "もっと短く"},
+		{dir: "jaカタカナ", wantLang: "ja", wantInst: "カタカナ"},
+		{dir: "ko간단하게", wantLang: "ko", wantInst: "간단하게"},
+		{dir: "翻译成ja扩写", wantLang: "ja", wantInst: "扩写"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.dir, func(t *testing.T) {
+			got := ParseDirective("你好 | "+tc.dir, DefaultDirectiveDelimiter)
+			if !got.HasDirective || got.Text != "你好" || got.RawDirective != tc.dir {
+				t.Fatalf("ParseDirective(%q) unexpected envelope: %+v", tc.dir, got)
+			}
+			if got.TargetLang != tc.wantLang || got.Instruction != tc.wantInst {
+				t.Errorf("ParseDirective(%q) = (%q, %q), want (%q, %q)",
+					tc.dir, got.TargetLang, got.Instruction, tc.wantLang, tc.wantInst)
+			}
+
+			bodyLang, bodyInst := ParseDirectiveBody(tc.dir)
+			if bodyLang != tc.wantLang || bodyInst != tc.wantInst {
+				t.Errorf("ParseDirectiveBody(%q) = (%q, %q), want (%q, %q)",
+					tc.dir, bodyLang, bodyInst, tc.wantLang, tc.wantInst)
 			}
 		})
 	}
