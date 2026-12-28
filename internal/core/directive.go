@@ -147,6 +147,25 @@ var directivePrefixes = []struct {
 	{prefix: "to", requireSpace: true},
 }
 
+// directiveSuffixNegationsZh and directiveSuffixNegationsASCII guard suffix
+// language matching against negation, retention, or exclusion phrases right
+// before a language alias (e.g. "不要英文", "保留中文", "keep english", "no chinese").
+var directiveSuffixNegationsZh = []string{
+	"不要", "别用", "不用", "别", "不",
+	"保留", "忽略", "去掉", "去除", "删除",
+	"禁用", "禁", "避免", "排除",
+}
+
+var directiveSuffixNegationsASCII = []string{
+	"without", "except", "avoid", "don't", "keep", "not", "no",
+}
+
+// directiveSuffixVerbsZh are Chinese phrasing verbs that may introduce a
+// trailing target-language alias (ordered longest-first).
+var directiveSuffixVerbsZh = []string{
+	"翻译成", "翻译为", "翻成", "译成", "译为", "转成", "转为",
+}
+
 // ParseDirective splits input on the last unescaped occurrence of delimiter,
 // unescapes backslash-escaped delimiters (e.g. `\|` or `\||`), and extracts
 // any structured target language code and remaining free-form instruction from
@@ -269,6 +288,12 @@ func ParseDirectiveBody(raw string) (targetLang, instruction string) {
 		}
 	}
 
+	// Finally try matching a known target-language alias at the suffix
+	// (e.g. "加长中文", "加长ja", "加长 日语", "加长并翻成日语", "expand to fr").
+	if code, head, ok := matchLangAliasSuffix(raw); ok {
+		return code, trimTrailingDirectiveConnector(head)
+	}
+
 	return "", raw
 }
 
@@ -300,6 +325,89 @@ func matchLangAlias(s string) (code, rest string, ok bool) {
 		}
 	}
 	return "", "", false
+}
+
+func matchLangAliasSuffix(raw string) (code, head string, ok bool) {
+	for _, entry := range langAliases {
+		if !hasSuffixFoldASCII(raw, entry.alias) {
+			continue
+		}
+		head := raw[:len(raw)-len(entry.alias)]
+		if head == "" {
+			continue
+		}
+		if !hasCleanLeadingLangBoundary(head, entry) {
+			continue
+		}
+		if hasTrailingNegationOrRetention(head) {
+			return "", "", false
+		}
+		return entry.code, head, true
+	}
+	return "", "", false
+}
+
+func hasCleanLeadingLangBoundary(head string, entry langAlias) bool {
+	if head == "" {
+		return false
+	}
+	r, _ := utf8.DecodeLastRuneInString(head)
+	if unicode.IsSpace(r) || isDirectiveSep(r) {
+		return true
+	}
+	if entry.allowCJKBoundary && isCJKScriptRune(r) {
+		return true
+	}
+	if entry.allowZhJoiner && isCJKScriptRune(r) {
+		return true
+	}
+	return false
+}
+
+func hasTrailingNegationOrRetention(head string) bool {
+	trimmed := trimTrailingSepAndSpace(head)
+	if trimmed == "" {
+		return false
+	}
+	if endsWithNegationOrRetention(trimmed) {
+		return true
+	}
+	if beforeVerb, ok := stripTrailingVerbForNegationCheck(trimmed); ok {
+		if endsWithNegationOrRetention(beforeVerb) {
+			return true
+		}
+	}
+	return false
+}
+
+func endsWithNegationOrRetention(s string) bool {
+	s = trimTrailingSepAndSpace(s)
+	if s == "" {
+		return false
+	}
+	for _, phrase := range directiveSuffixNegationsZh {
+		if strings.HasSuffix(s, phrase) {
+			return true
+		}
+	}
+	for _, word := range directiveSuffixNegationsASCII {
+		if !hasSuffixFoldASCII(s, word) {
+			continue
+		}
+		before := s[:len(s)-len(word)]
+		if before == "" {
+			return true
+		}
+		r, _ := utf8.DecodeLastRuneInString(before)
+		if !isASCIIWordRune(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func isASCIIWordRune(r rune) bool {
+	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_'
 }
 
 func hasCleanLangBoundary(rest string, entry langAlias) bool {
@@ -364,6 +472,120 @@ func trimLeadingSepAndSpace(s string) string {
 	})
 }
 
+func trimTrailingSepAndSpace(s string) string {
+	return strings.TrimRightFunc(s, func(r rune) bool {
+		return unicode.IsSpace(r) || isDirectiveSep(r)
+	})
+}
+
+func trimTrailingDirectiveConnector(head string) string {
+	s := trimTrailingSepAndSpace(head)
+	if s == "" {
+		return ""
+	}
+
+	// Optionally strip at most one trailing phrasing verb that introduced the
+	// target language (e.g. "翻译成", "翻成", "转成", "用", "translate to", "to").
+	var verbStripped bool
+	if rest, ok := stripTrailingDirectiveVerb(s); ok {
+		s = trimTrailingSepAndSpace(rest)
+		verbStripped = true
+	}
+	if s == "" {
+		return ""
+	}
+
+	// Strip at most one trailing logical joiner ("并且", "and"; and single-char
+	// "并"/"且" after a stripped phrasing verb so words like "合并" stay intact).
+	switch {
+	case strings.HasSuffix(s, "并且"):
+		s = s[:len(s)-len("并且")]
+	case verbStripped && strings.HasSuffix(s, "并"):
+		s = s[:len(s)-len("并")]
+	case verbStripped && strings.HasSuffix(s, "且"):
+		s = s[:len(s)-len("且")]
+	case hasSuffixFoldASCII(s, "and"):
+		before := s[:len(s)-len("and")]
+		if before == "" {
+			s = ""
+		} else {
+			r, _ := utf8.DecodeLastRuneInString(before)
+			if unicode.IsSpace(r) || isDirectiveSep(r) {
+				s = before
+			}
+		}
+	}
+
+	return strings.TrimSpace(trimTrailingSepAndSpace(s))
+}
+
+func stripTrailingDirectiveVerb(s string) (string, bool) {
+	for _, verb := range directiveSuffixVerbsZh {
+		if strings.HasSuffix(s, verb) {
+			return s[:len(s)-len(verb)], true
+		}
+	}
+	for _, verb := range []string{"使用", "用"} {
+		if !strings.HasSuffix(s, verb) {
+			continue
+		}
+		before := s[:len(s)-len(verb)]
+		if before == "" {
+			return "", true
+		}
+		r, _ := utf8.DecodeLastRuneInString(before)
+		if unicode.IsSpace(r) || isDirectiveSep(r) || r == '并' || r == '且' {
+			return before, true
+		}
+	}
+	for _, verb := range []string{"translate into", "translate to"} {
+		if !hasSuffixFoldASCII(s, verb) {
+			continue
+		}
+		before := s[:len(s)-len(verb)]
+		if before == "" {
+			return "", true
+		}
+		r, _ := utf8.DecodeLastRuneInString(before)
+		if !isASCIIWordRune(r) {
+			return before, true
+		}
+	}
+	if hasSuffixFoldASCII(s, "to") {
+		before := s[:len(s)-len("to")]
+		if before == "" {
+			return "", true
+		}
+		r, _ := utf8.DecodeLastRuneInString(before)
+		if unicode.IsSpace(r) || isDirectiveSep(r) {
+			return before, true
+		}
+	}
+	return "", false
+}
+
+func stripTrailingVerbForNegationCheck(s string) (string, bool) {
+	if before, ok := stripTrailingDirectiveVerb(s); ok {
+		return before, true
+	}
+	for _, verb := range []string{"使用", "用"} {
+		if strings.HasSuffix(s, verb) {
+			return s[:len(s)-len(verb)], true
+		}
+	}
+	if hasSuffixFoldASCII(s, "use") {
+		before := s[:len(s)-len("use")]
+		if before == "" {
+			return "", true
+		}
+		r, _ := utf8.DecodeLastRuneInString(before)
+		if !isASCIIWordRune(r) {
+			return before, true
+		}
+	}
+	return "", false
+}
+
 func isDirectiveSep(r rune) bool {
 	switch r {
 	case ',', '，', ';', '；', ':', '：', '/', '|', '、':
@@ -371,6 +593,31 @@ func isDirectiveSep(r rune) bool {
 	default:
 		return false
 	}
+}
+
+// hasSuffixFoldASCII reports whether s ends with suffix using exact matching
+// for non-ASCII bytes and ASCII case-insensitive matching for 'A'-'Z'/'a'-'z'.
+// Because it compares byte-for-byte, s[:len(s)-len(suffix)] is always a valid
+// slice boundary when true.
+func hasSuffixFoldASCII(s, suffix string) bool {
+	if len(s) < len(suffix) {
+		return false
+	}
+	offset := len(s) - len(suffix)
+	for i := 0; i < len(suffix); i++ {
+		a := s[offset+i]
+		b := suffix[i]
+		if a >= 'A' && a <= 'Z' {
+			a += 'a' - 'A'
+		}
+		if b >= 'A' && b <= 'Z' {
+			b += 'a' - 'A'
+		}
+		if a != b {
+			return false
+		}
+	}
+	return true
 }
 
 // hasPrefixFoldASCII reports whether s starts with prefix using exact matching

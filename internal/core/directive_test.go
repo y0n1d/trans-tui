@@ -595,13 +595,134 @@ func TestParseDirective_ASCIICodeCJKBoundary(t *testing.T) {
 	}
 }
 
+func TestParseDirective_SuffixTargetLanguage(t *testing.T) {
+	cases := []struct {
+		dir      string
+		wantLang string
+		wantInst string
+	}{
+		{dir: "加长中文", wantLang: "zh", wantInst: "加长"},
+		{dir: "加长ja", wantLang: "ja", wantInst: "加长"},
+		{dir: "加长JA", wantLang: "ja", wantInst: "加长"},
+		{dir: "加长 日语", wantLang: "ja", wantInst: "加长"},
+		{dir: "加长 中", wantLang: "zh", wantInst: "加长"},
+		{dir: "简写fr", wantLang: "fr", wantInst: "简写"},
+		{dir: "扩写zh-TW", wantLang: "zh-TW", wantInst: "扩写"},
+		{dir: "加长并翻成日语", wantLang: "ja", wantInst: "加长"},
+		{dir: "简写，转成中文", wantLang: "zh", wantInst: "简写"},
+		{dir: "concise, ja", wantLang: "ja", wantInst: "concise"},
+		{dir: "expand to fr", wantLang: "fr", wantInst: "expand"},
+		{dir: "加长并用日语", wantLang: "ja", wantInst: "加长"},
+		{dir: "简写, to fr", wantLang: "fr", wantInst: "简写"},
+		{dir: "short, fr", wantLang: "fr", wantInst: "short"},
+		{dir: "简写 it", wantLang: "it", wantInst: "简写"},
+		{dir: "加长japanese", wantLang: "ja", wantInst: "加长"},
+		{dir: "扩写简体中文", wantLang: "zh", wantInst: "扩写"},
+		{dir: "用日语", wantLang: "ja", wantInst: ""},
+		{dir: "用中文", wantLang: "zh", wantInst: ""},
+		{dir: "expand and translate to fr", wantLang: "fr", wantInst: "expand"},
+		{dir: "合并中文", wantLang: "zh", wantInst: "合并"},
+		{dir: "常用中文", wantLang: "zh", wantInst: "常用"},
+		{dir: "piano ja", wantLang: "ja", wantInst: "piano"},
+		{dir: "不要太长，中文", wantLang: "zh", wantInst: "不要太长"},
+		// Prefix matching keeps highest priority when both prefix and suffix contain aliases.
+		{dir: "日语 简写 中文", wantLang: "ja", wantInst: "简写 中文"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.dir, func(t *testing.T) {
+			got := ParseDirective("你好 | "+tc.dir, DefaultDirectiveDelimiter)
+			if !got.HasDirective || got.Text != "你好" || got.RawDirective != tc.dir {
+				t.Fatalf("ParseDirective(%q) unexpected envelope: %+v", tc.dir, got)
+			}
+			if got.TargetLang != tc.wantLang || got.Instruction != tc.wantInst {
+				t.Errorf("ParseDirective(%q) = (%q, %q), want (%q, %q)",
+					tc.dir, got.TargetLang, got.Instruction, tc.wantLang, tc.wantInst)
+			}
+
+			bodyLang, bodyInst := ParseDirectiveBody(tc.dir)
+			if bodyLang != tc.wantLang || bodyInst != tc.wantInst {
+				t.Errorf("ParseDirectiveBody(%q) = (%q, %q), want (%q, %q)",
+					tc.dir, bodyLang, bodyInst, tc.wantLang, tc.wantInst)
+			}
+		})
+	}
+}
+
+func TestParseDirective_SuffixFalsePositiveGuards(t *testing.T) {
+	cases := []string{
+		// English words ending in 2-letter ISO codes or short names.
+		"shorten",
+		"code",
+		"notes",
+		"smooth",
+		"keep it short",
+		"be brief",
+		"keep it",
+
+		// Single-char Chinese aliases without preceding whitespace/separator.
+		"集中",
+		"今日",
+		"手法",
+		"中美",
+		"加长中",
+
+		// Ambiguous 2-letter ASCII codes without whitespace/separator.
+		"用it",
+		"体验ar",
+		"打开vi",
+
+		// Negation, retention, and exclusion directives must not override TargetLang.
+		"不要英文",
+		"别用中文",
+		"不用中文",
+		"保留英文",
+		"保留中文",
+		"去掉英文",
+		"去除中文",
+		"删除英文",
+		"忽略日语",
+		"禁用中文",
+		"避免英文",
+		"排除日语",
+		"不要简体中文",
+		"保留繁体中文",
+		"不要用中文",
+		"不要翻成日语",
+		"keep english",
+		"no chinese",
+		"without japanese",
+		"avoid english",
+		"except french",
+		"not german",
+		"do not translate to fr",
+		"don't use english",
+		"不要ja",
+	}
+
+	for _, dir := range cases {
+		t.Run(dir, func(t *testing.T) {
+			got := ParseDirective("你好 | "+dir, DefaultDirectiveDelimiter)
+			if !got.HasDirective {
+				t.Fatalf("expected HasDirective=true, got %+v", got)
+			}
+			if got.TargetLang != "" {
+				t.Errorf("directive %q falsely matched TargetLang=%q (Instruction=%q)", dir, got.TargetLang, got.Instruction)
+			}
+			if got.Instruction != dir {
+				t.Errorf("directive %q: Instruction=%q, want %q", dir, got.Instruction, dir)
+			}
+		})
+	}
+}
+
 func TestLangAliasesLongestFirstInvariant(t *testing.T) {
-	// Ensure no shorter alias appears before a longer alias that starts with it.
+	// Ensure no shorter alias appears before a longer alias that starts or ends with it.
 	for i := 0; i < len(langAliases); i++ {
 		for j := i + 1; j < len(langAliases); j++ {
 			a := strings.ToLower(langAliases[i].alias)
 			b := strings.ToLower(langAliases[j].alias)
-			if strings.HasPrefix(b, a) && len(b) > len(a) {
+			if (strings.HasPrefix(b, a) || strings.HasSuffix(b, a)) && len(b) > len(a) {
 				t.Errorf("shorter alias %q (index %d) precedes longer alias %q (index %d)",
 					langAliases[i].alias, i, langAliases[j].alias, j)
 			}

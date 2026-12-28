@@ -34,6 +34,16 @@ func TestBuildSystemPromptDefaultByteExact(t *testing.T) {
 			req:  TranslationRequest{Text: "Hello", SourceLang: "", TargetLang: "ja"},
 			want: defaultBase + " Translate to ja. Return ONLY the translated text, nothing else.",
 		},
+		{
+			name: "auto target omits the target sentence",
+			req:  TranslationRequest{Text: "Hello", SourceLang: "auto", TargetLang: "auto"},
+			want: defaultBase + " Return ONLY the translated text, nothing else.",
+		},
+		{
+			name: "overridden target without instruction stays byte-identical",
+			req:  TranslationRequest{Text: "Hello", SourceLang: "auto", TargetLang: "ja", DefaultTargetLang: "en"},
+			want: defaultBase + " Translate to ja. Return ONLY the translated text, nothing else.",
+		},
 	}
 
 	for _, tc := range cases {
@@ -131,6 +141,7 @@ func TestTranslate_SystemPrompt_ConfiguredBase(t *testing.T) {
 
 func TestBuildSystemPromptWithInstruction(t *testing.T) {
 	const defaultBase = "You are a professional translator. Translate the user's text accurately and naturally."
+	const resultingSuffix = " Return ONLY the resulting text, nothing else."
 
 	t.Run("whitespace-only instruction is byte-identical to empty", func(t *testing.T) {
 		baseReq := TranslationRequest{Text: "你好", SourceLang: "zh", TargetLang: "en"}
@@ -140,56 +151,143 @@ func TestBuildSystemPromptWithInstruction(t *testing.T) {
 		}
 	})
 
-	t.Run("instruction included before final output constraint", func(t *testing.T) {
+	t.Run("default target when TargetLang equals DefaultTargetLang", func(t *testing.T) {
+		got := buildSystemPrompt("", TranslationRequest{
+			Text:              "你好",
+			SourceLang:        "auto",
+			TargetLang:        "en",
+			DefaultTargetLang: "en",
+			Instruction:       "用更客气的中文重写",
+		})
+		want := defaultBase +
+			" Default target language: en, unless the user instruction specifies another target language or asks to rewrite/expand in the same language." +
+			" Follow this user instruction strictly (it overrides the default target language, style, tone, and length): 用更客气的中文重写." +
+			resultingSuffix
+		if got != want {
+			t.Errorf("prompt =\n%q\nwant\n%q", got, want)
+		}
+		if contains(got, " Translate to en.") {
+			t.Errorf("prompt must not emit rigid target instruction: %q", got)
+		}
+	})
+
+	t.Run("default target comparison is case-insensitive", func(t *testing.T) {
+		got := buildSystemPrompt("", TranslationRequest{
+			Text:              "你好",
+			SourceLang:        "auto",
+			TargetLang:        "en",
+			DefaultTargetLang: "EN",
+			Instruction:       "用更客气的中文重写",
+		})
+		if !contains(got, " Default target language: en, unless") {
+			t.Errorf("expected soft default target language for case-insensitive match, got: %q", got)
+		}
+	})
+
+	t.Run("default target when DefaultTargetLang is empty", func(t *testing.T) {
 		got := buildSystemPrompt("", TranslationRequest{
 			Text:        "人工智能",
 			SourceLang:  "auto",
 			TargetLang:  "en",
 			Instruction: " 简写 ",
 		})
-		const suffix = " Return ONLY the translated text, nothing else."
-		if !contains(got, defaultBase+" Translate to en.") {
-			t.Errorf("expected base and target language in prompt, got: %q", got)
+		want := defaultBase +
+			" Default target language: en, unless the user instruction specifies another target language or asks to rewrite/expand in the same language." +
+			" Follow this user instruction strictly (it overrides the default target language, style, tone, and length): 简写." +
+			resultingSuffix
+		if got != want {
+			t.Errorf("prompt =\n%q\nwant\n%q", got, want)
 		}
-		if !contains(got, "简写") {
-			t.Errorf("expected instruction in prompt, got: %q", got)
-		}
-		if len(got) < len(suffix) || got[len(got)-len(suffix):] != suffix {
-			t.Errorf("expected prompt to end with %q, got: %q", suffix, got)
+		if contains(got, " Translate to en.") {
+			t.Errorf("prompt must not emit rigid target instruction: %q", got)
 		}
 	})
 
-	t.Run("both target override and instruction", func(t *testing.T) {
+	t.Run("explicitly overridden target zh allows same-language rewrite", func(t *testing.T) {
 		got := buildSystemPrompt("", TranslationRequest{
-			Text:              "今天天气不错",
+			Text:              "你好",
+			SourceLang:        "auto",
+			TargetLang:        "zh",
+			DefaultTargetLang: "en",
+			Instruction:       "加长",
+		})
+		want := defaultBase +
+			" Target language: zh (if the source text is already in zh, rewrite it in zh according to the user instruction)." +
+			" Follow this user instruction strictly: 加长." +
+			resultingSuffix
+		if got != want {
+			t.Errorf("prompt =\n%q\nwant\n%q", got, want)
+		}
+		if contains(got, "Translate to en") || contains(got, "Default target language") {
+			t.Errorf("prompt must use explicit target override wording: %q", got)
+		}
+	})
+
+	t.Run("explicitly overridden target ja with source language and instruction", func(t *testing.T) {
+		got := buildSystemPrompt("", TranslationRequest{
+			Text:              "你好",
 			SourceLang:        "zh",
 			TargetLang:        "ja",
 			DefaultTargetLang: "en",
-			Instruction:       "更正式",
+			Instruction:       "加长",
 		})
-		if !contains(got, "The source language is zh. Translate to ja.") {
-			t.Errorf("expected source and overridden target language in prompt, got: %q", got)
+		want := defaultBase +
+			" The source language is zh." +
+			" Target language: ja (if the source text is already in ja, rewrite it in ja according to the user instruction)." +
+			" Follow this user instruction strictly: 加长." +
+			resultingSuffix
+		if got != want {
+			t.Errorf("prompt =\n%q\nwant\n%q", got, want)
 		}
-		if !contains(got, "更正式") {
-			t.Errorf("expected instruction in prompt, got: %q", got)
-		}
-		if contains(got, "Translate to en") {
+		if contains(got, "Translate to en") || contains(got, "Default target language") {
 			t.Errorf("prompt must use overridden target language, not DefaultTargetLang: %q", got)
 		}
 	})
 
-	t.Run("auto target omits target language sentence", func(t *testing.T) {
+	t.Run("auto target emits strict instruction without target sentence", func(t *testing.T) {
 		got := buildSystemPrompt("", TranslationRequest{
 			Text:        "Hello",
 			SourceLang:  "auto",
 			TargetLang:  "auto",
 			Instruction: "summarize",
 		})
-		if contains(got, "Translate to auto") {
+		want := defaultBase + " Follow this user instruction strictly: summarize." + resultingSuffix
+		if got != want {
+			t.Errorf("prompt =\n%q\nwant\n%q", got, want)
+		}
+		if contains(got, "auto") {
 			t.Errorf("prompt should not mention auto target language: %q", got)
 		}
-		if !contains(got, "summarize") {
-			t.Errorf("expected instruction in prompt, got: %q", got)
+	})
+
+	t.Run("empty target emits strict instruction without target sentence", func(t *testing.T) {
+		got := buildSystemPrompt("", TranslationRequest{
+			Text:        "Hello",
+			SourceLang:  "en",
+			TargetLang:  "",
+			Instruction: "summarize",
+		})
+		want := defaultBase + " The source language is en. Follow this user instruction strictly: summarize." + resultingSuffix
+		if got != want {
+			t.Errorf("prompt =\n%q\nwant\n%q", got, want)
+		}
+	})
+
+	t.Run("custom base prompt preserved with instruction", func(t *testing.T) {
+		const customBase = "You are a concise bilingual subtitle translator."
+		got := buildSystemPrompt(customBase, TranslationRequest{
+			Text:              "你好",
+			SourceLang:        "auto",
+			TargetLang:        "zh",
+			DefaultTargetLang: "en",
+			Instruction:       "加长",
+		})
+		want := customBase +
+			" Target language: zh (if the source text is already in zh, rewrite it in zh according to the user instruction)." +
+			" Follow this user instruction strictly: 加长." +
+			resultingSuffix
+		if got != want {
+			t.Errorf("prompt =\n%q\nwant\n%q", got, want)
 		}
 	})
 }
@@ -238,8 +336,12 @@ func TestTranslate_WithInstructionAndTargetLang(t *testing.T) {
 	if len(receivedReq.Messages) != 2 {
 		t.Fatalf("expected 2 messages, got %d", len(receivedReq.Messages))
 	}
-	if !contains(receivedReq.Messages[0].Content, "Translate to ja.") || !contains(receivedReq.Messages[0].Content, "更正式") {
-		t.Errorf("unexpected system prompt: %q", receivedReq.Messages[0].Content)
+	wantSystem := defaultSystemPrompt +
+		" Target language: ja (if the source text is already in ja, rewrite it in ja according to the user instruction)." +
+		" Follow this user instruction strictly: 更正式." +
+		" Return ONLY the resulting text, nothing else."
+	if receivedReq.Messages[0].Content != wantSystem {
+		t.Errorf("system prompt =\n%q\nwant\n%q", receivedReq.Messages[0].Content, wantSystem)
 	}
 	if receivedReq.Messages[1].Content != "今天天气不错" {
 		t.Errorf("user message = %q, want raw source text", receivedReq.Messages[1].Content)
