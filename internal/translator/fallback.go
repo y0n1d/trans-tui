@@ -31,8 +31,11 @@ func NewFallbackTranslator(primary, fallback Translator) *FallbackTranslator {
 
 // Translate executes primary.Translate first. If it fails with an eligible
 // transient/network error and the caller context is still active, Translate
-// delegates to fallback.Translate and labels the returned result's Model to
-// indicate fallback usage.
+// delegates to fallback.Translate, stripping any online-only instruction and
+// reverting any directive-overridden TargetLang to DefaultTargetLang before
+// calling fallback. On fallback success, it labels the returned result's Model,
+// sets UsedFallback, and records DirectiveIgnored/DirectiveNotice when a
+// directive or target-language override was dropped.
 func (f *FallbackTranslator) Translate(ctx context.Context, req TranslationRequest) (TranslationResult, error) {
 	if f == nil || f.primary == nil {
 		return TranslationResult{}, errors.New("fallback translator: primary translator is nil")
@@ -54,7 +57,17 @@ func (f *FallbackTranslator) Translate(ctx context.Context, req TranslationReque
 		return TranslationResult{}, err
 	}
 
-	fallbackRes, fallbackErr := f.fallback.Translate(ctx, req)
+	hadInstruction := strings.TrimSpace(req.Instruction) != ""
+	hadTargetOverride := req.DefaultTargetLang != "" && req.DefaultTargetLang != req.TargetLang
+
+	fallbackReq := req
+	fallbackReq.Instruction = ""
+	if hadTargetOverride {
+		fallbackReq.TargetLang = req.DefaultTargetLang
+	}
+	fallbackReq.DefaultTargetLang = ""
+
+	fallbackRes, fallbackErr := f.fallback.Translate(ctx, fallbackReq)
 	if fallbackErr != nil {
 		if ctx.Err() != nil {
 			return TranslationResult{}, ctx.Err()
@@ -65,7 +78,16 @@ func (f *FallbackTranslator) Translate(ctx context.Context, req TranslationReque
 		return TranslationResult{}, fmt.Errorf("primary failed (%w); fallback failed (%w)", err, fallbackErr)
 	}
 
-	return labelFallbackResult(fallbackRes), nil
+	fallbackRes = labelFallbackResult(fallbackRes)
+	fallbackRes.UsedFallback = true
+	if fallbackRes.TargetLang == "" {
+		fallbackRes.TargetLang = fallbackReq.TargetLang
+	}
+	if hadInstruction || hadTargetOverride {
+		fallbackRes.DirectiveIgnored = true
+		fallbackRes.DirectiveNotice = "offline fallback: directive ignored"
+	}
+	return fallbackRes, nil
 }
 
 func labelFallbackResult(res TranslationResult) TranslationResult {

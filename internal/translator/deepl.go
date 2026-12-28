@@ -63,16 +63,24 @@ type deeplInfraErrorResponse struct {
 }
 
 // normalizeDeepLTargetLang normalizes a target language code for DeepL's
-// /v2/translate API. DeepL deprecated bare "EN" as a target_lang (requiring a
-// regional variant), so "en"/"EN" (including what core.ResolveTargetLang
-// produces for "auto" on Chinese text) maps to "EN-US", while explicit variants
-// like "EN-GB", "EN-US", and all other language codes are preserved.
+// /v2/translate API. DeepL deprecated bare "EN" and "PT" as target_lang
+// (requiring regional variants), and uses "ZH-HANS"/"ZH-HANT" instead of
+// "ZH-CN"/"ZH-TW", while bare "ZH" and explicit variants like "EN-GB",
+// "EN-US", "PT-BR", and all other language codes are preserved.
 func normalizeDeepLTargetLang(lang string) string {
 	upper := strings.ToUpper(strings.TrimSpace(lang))
-	if upper == "EN" {
+	switch upper {
+	case "EN":
 		return "EN-US"
+	case "PT":
+		return "PT-PT"
+	case "ZH-CN", "ZH_CN":
+		return "ZH-HANS"
+	case "ZH-TW", "ZH_TW":
+		return "ZH-HANT"
+	default:
+		return upper
 	}
-	return upper
 }
 
 func (p *DeepLProvider) Translate(ctx context.Context, req TranslationRequest) (TranslationResult, error) {
@@ -151,8 +159,14 @@ func (p *DeepLProvider) Translate(ctx context.Context, req TranslationRequest) (
 		return TranslationResult{}, fmt.Errorf("API returned empty translation")
 	}
 
-	return TranslationResult{
+	res := TranslationResult{
 		Translation: translated,
 		Provider:    "deepl",
-	}, nil
+		TargetLang:  req.TargetLang,
+	}
+	if strings.TrimSpace(req.Instruction) != "" {
+		res.DirectiveIgnored = true
+		res.DirectiveNotice = "directive ignored: provider does not support instructions"
+	}
+	return res, nil
 }

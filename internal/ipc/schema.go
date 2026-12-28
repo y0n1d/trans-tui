@@ -30,23 +30,28 @@ const (
 )
 
 type Request struct {
-	Version    int    `json:"version"`
-	Type       string `json:"type"`
-	RequestID  string `json:"request_id"`
-	Text       string `json:"text"`
-	SourceLang string `json:"source_lang"`
-	TargetLang string `json:"target_lang"`
+	Version        int    `json:"version"`
+	Type           string `json:"type"`
+	RequestID      string `json:"request_id"`
+	Text           string `json:"text"`
+	SourceLang     string `json:"source_lang"`
+	TargetLang     string `json:"target_lang"`
+	AllowDirective bool   `json:"allow_directive,omitempty"`
 }
 
 type Response struct {
-	Version      int      `json:"version"`
-	RequestID    string   `json:"request_id"`
-	OK           bool     `json:"ok"`
-	Translation  string   `json:"translation"`
-	Provider     string   `json:"provider"`
-	Model        string   `json:"model"`
-	Error        string   `json:"error,omitempty"`
-	Capabilities []string `json:"capabilities,omitempty"`
+	Version          int      `json:"version"`
+	RequestID        string   `json:"request_id"`
+	OK               bool     `json:"ok"`
+	Translation      string   `json:"translation"`
+	Provider         string   `json:"provider"`
+	Model            string   `json:"model"`
+	Error            string   `json:"error,omitempty"`
+	Capabilities     []string `json:"capabilities,omitempty"`
+	TargetLang       string   `json:"target_lang,omitempty"`
+	Directive        string   `json:"directive,omitempty"`
+	DirectiveIgnored bool     `json:"directive_ignored,omitempty"`
+	DirectiveNotice  string   `json:"directive_notice,omitempty"`
 }
 
 // validateRequest enforces the wire contract on an inbound request: exactly

@@ -421,3 +421,182 @@ func TestDisplayModeWithStdinPiped(t *testing.T) {
 		t.Errorf("text = %q, want %q (stdin should be read in display mode)", text, "OCR result from stdin")
 	}
 }
+
+// ---------------------------------------------------------------------------
+// -t/--target, --no-directives, and resolveInput allowDirective routing
+// ---------------------------------------------------------------------------
+
+func TestParseArgsTargetShortFlag(t *testing.T) {
+	opts := parseArgs([]string{"-t", "ja", "Hello", "world"})
+	if opts.parseErr != nil {
+		t.Fatalf("parseErr = %v, want nil", opts.parseErr)
+	}
+	if opts.targetLang != "ja" {
+		t.Errorf("targetLang = %q, want %q", opts.targetLang, "ja")
+	}
+	if got := opts.text(); got != "Hello world" {
+		t.Errorf("text = %q, want %q", got, "Hello world")
+	}
+}
+
+func TestParseArgsTargetLongFlagTrimsWhitespace(t *testing.T) {
+	opts := parseArgs([]string{"--target", "  fr  ", "Hello"})
+	if opts.parseErr != nil {
+		t.Fatalf("parseErr = %v, want nil", opts.parseErr)
+	}
+	if opts.targetLang != "fr" {
+		t.Errorf("targetLang = %q, want %q", opts.targetLang, "fr")
+	}
+	if got := opts.text(); got != "Hello" {
+		t.Errorf("text = %q, want %q", got, "Hello")
+	}
+}
+
+func TestParseArgsTargetWhitespaceOnlyIsUnset(t *testing.T) {
+	opts := parseArgs([]string{"-t", "   ", "Hello"})
+	if opts.parseErr != nil {
+		t.Fatalf("parseErr = %v, want nil", opts.parseErr)
+	}
+	if opts.targetLang != "" {
+		t.Errorf("targetLang = %q, want empty", opts.targetLang)
+	}
+	if got := opts.text(); got != "Hello" {
+		t.Errorf("text = %q, want %q", got, "Hello")
+	}
+}
+
+func TestParseArgsLastTargetFlagWins(t *testing.T) {
+	opts := parseArgs([]string{"-t", "fr", "--target", "ja", "Hello"})
+	if opts.parseErr != nil {
+		t.Fatalf("parseErr = %v, want nil", opts.parseErr)
+	}
+	if opts.targetLang != "ja" {
+		t.Errorf("targetLang = %q, want %q", opts.targetLang, "ja")
+	}
+}
+
+func TestParseArgsTargetFlagWithoutValue(t *testing.T) {
+	for _, flag := range []string{"-t", "--target"} {
+		t.Run(flag, func(t *testing.T) {
+			opts := parseArgs([]string{flag})
+			if opts.parseErr == nil {
+				t.Errorf("parseErr = nil, want an error for %s without a value", flag)
+			}
+			if opts.targetLang != "" {
+				t.Errorf("targetLang = %q, want empty", opts.targetLang)
+			}
+			if got := opts.text(); got != "" {
+				t.Errorf("text = %q, want empty", got)
+			}
+		})
+	}
+}
+
+func TestParseArgsNoDirectivesFlag(t *testing.T) {
+	opts := parseArgs([]string{"--no-directives", "Hello | ja"})
+	if opts.parseErr != nil {
+		t.Fatalf("parseErr = %v, want nil", opts.parseErr)
+	}
+	if !opts.noDirectives {
+		t.Error("noDirectives should be true")
+	}
+	if got := opts.text(); got != "Hello | ja" {
+		t.Errorf("text = %q, want %q", got, "Hello | ja")
+	}
+}
+
+func TestParseArgsCombinedTargetNoDirectivesConfig(t *testing.T) {
+	opts := parseArgs([]string{"-c", "/cfg", "-t", "de", "--no-directives", "cat a | grep b"})
+	if opts.parseErr != nil {
+		t.Fatalf("parseErr = %v, want nil", opts.parseErr)
+	}
+	if opts.cfgPath != "/cfg" {
+		t.Errorf("cfgPath = %q, want %q", opts.cfgPath, "/cfg")
+	}
+	if opts.targetLang != "de" {
+		t.Errorf("targetLang = %q, want %q", opts.targetLang, "de")
+	}
+	if !opts.noDirectives {
+		t.Error("noDirectives should be true")
+	}
+	if got := opts.text(); got != "cat a | grep b" {
+		t.Errorf("text = %q, want %q", got, "cat a | grep b")
+	}
+}
+
+func TestResolveInputAllowDirectiveRouting(t *testing.T) {
+	t.Run("positional arg allows directives by default even with piped stdin", func(t *testing.T) {
+		unread := pipedStdin(t, "ignored | fr")
+		text, allow := resolveInput(parseArgs([]string{"Hello | ja"}))
+		if text != "Hello | ja" {
+			t.Errorf("text = %q, want %q", text, "Hello | ja")
+		}
+		if !allow {
+			t.Error("allowDirective = false, want true for positional CLI text")
+		}
+		if got := unread(); got != "ignored | fr" {
+			t.Errorf("stdin = %q, want untouched stdin", got)
+		}
+	})
+
+	t.Run("positional arg with --no-directives disables directives", func(t *testing.T) {
+		text, allow := resolveInput(parseArgs([]string{"--no-directives", "Hello | ja"}))
+		if text != "Hello | ja" {
+			t.Errorf("text = %q, want %q", text, "Hello | ja")
+		}
+		if allow {
+			t.Error("allowDirective = true, want false when --no-directives is set")
+		}
+	})
+
+	t.Run("piped stdin disables directives by default", func(t *testing.T) {
+		pipedStdin(t, "cat a | grep b")
+		text, allow := resolveInput(parseArgs(nil))
+		if text != "cat a | grep b" {
+			t.Errorf("text = %q, want %q", text, "cat a | grep b")
+		}
+		if allow {
+			t.Error("allowDirective = true, want false for piped stdin")
+		}
+	})
+
+	t.Run("piped stdin with --no-directives and -t keeps directives disabled", func(t *testing.T) {
+		pipedStdin(t, "a | b")
+		opts := parseArgs([]string{"-t", "ja", "--no-directives"})
+		text, allow := resolveInput(opts)
+		if opts.targetLang != "ja" {
+			t.Errorf("targetLang = %q, want %q", opts.targetLang, "ja")
+		}
+		if text != "a | b" {
+			t.Errorf("text = %q, want %q", text, "a | b")
+		}
+		if allow {
+			t.Error("allowDirective = true, want false for piped stdin")
+		}
+	})
+
+	t.Run("-i without positional text returns empty and does not touch stdin", func(t *testing.T) {
+		unread := pipedStdin(t, "from stdin | ja")
+		text, allow := resolveInput(parseArgs([]string{"-i"}))
+		if text != "" {
+			t.Errorf("text = %q, want empty", text)
+		}
+		if allow {
+			t.Error("allowDirective = true, want false when no initial text")
+		}
+		if got := unread(); got != "from stdin | ja" {
+			t.Errorf("stdin = %q, want untouched", got)
+		}
+	})
+
+	t.Run("-i with positional text respects --no-directives for initial text", func(t *testing.T) {
+		text, allow := resolveInput(parseArgs([]string{"-i", "Hello | ja"}))
+		if text != "Hello | ja" || !allow {
+			t.Errorf("got (%q, %v), want (%q, true)", text, allow, "Hello | ja")
+		}
+		text, allow = resolveInput(parseArgs([]string{"-i", "--no-directives", "Hello | ja"}))
+		if text != "Hello | ja" || allow {
+			t.Errorf("got (%q, %v), want (%q, false)", text, allow, "Hello | ja")
+		}
+	})
+}

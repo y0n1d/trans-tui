@@ -128,12 +128,18 @@ func (m Model) renderStatusBar() string {
 		if th.ShowCancelHint {
 			parts = append(parts, firstKey(m.keyMap.CancelInput)+": cancel")
 		}
+		if preview := m.directivePreview(); preview != "" {
+			parts = append(parts, preview)
+		}
 	} else {
 		if th.ShowInputHint {
 			parts = append(parts, firstKey(m.keyMap.ManualInput)+": input")
 		}
 		if th.ShowQuitHint {
 			parts = append(parts, firstKey(m.keyMap.Quit)+": quit")
+		}
+		if m.directiveNotice != "" {
+			parts = append(parts, m.directiveNotice)
 		}
 	}
 	if m.ttsNotice != "" {

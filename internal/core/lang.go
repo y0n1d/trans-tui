@@ -1,6 +1,9 @@
 package core
 
-import "unicode"
+import (
+	"strings"
+	"unicode"
+)
 
 // Language sentinels understood by the translation pipeline.
 const (
@@ -61,4 +64,19 @@ func IsChinese(text string) bool {
 		return false
 	}
 	return han >= other
+}
+
+// IsEnglishTargetLang reports whether lang refers to English (e.g. "en",
+// "en-us", "en-gb", "en_us", "english", case-insensitive). Useful for gating
+// English-only features such as TTS playback.
+func IsEnglishTargetLang(lang string) bool {
+	l := strings.ToLower(strings.TrimSpace(lang))
+	switch {
+	case l == LangEnglish, l == "english":
+		return true
+	case len(l) > 3 && (strings.HasPrefix(l, "en-") || strings.HasPrefix(l, "en_")):
+		return true
+	default:
+		return false
+	}
 }

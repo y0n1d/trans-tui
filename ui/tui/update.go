@@ -8,6 +8,7 @@ import (
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"github.com/y0n1d/trans-tui/internal/core"
+	"github.com/y0n1d/trans-tui/internal/translator"
 )
 
 func (m Model) handleWindowSize(msg tea.WindowSizeMsg) Model {
@@ -323,13 +324,16 @@ func (m Model) handleTranslationResult(msg core.TranslationResultMsg) (Model, te
 		m.activeSeq = msg.Seq
 	}
 	record := core.TranslationRecord{
-		ID:          msg.RequestID,
-		Source:      msg.Source,
-		Translation: msg.Translation,
-		SourceLang:  msg.SourceLang,
-		TargetLang:  msg.TargetLang,
-		Provider:    msg.Provider,
-		Model:       msg.Model,
+		ID:               msg.RequestID,
+		Source:           msg.Source,
+		Translation:      msg.Translation,
+		SourceLang:       msg.SourceLang,
+		TargetLang:       msg.TargetLang,
+		Provider:         msg.Provider,
+		Model:            msg.Model,
+		Directive:        msg.Directive,
+		DirectiveIgnored: msg.DirectiveIgnored,
+		DirectiveNotice:  msg.DirectiveNotice,
 	}
 	m.Records = append(m.Records, record)
 	m.selectedRecord = len(m.Records) - 1
@@ -339,7 +343,15 @@ func (m Model) handleTranslationResult(msg core.TranslationResultMsg) (Model, te
 	m.LastFailed = nil
 	m = m.syncInputLayout()
 
-	return m.refreshHistory(true), nil
+	m = m.refreshHistory(true)
+	if msg.DirectiveIgnored {
+		return m.setDirectiveNotice(msg.DirectiveNotice)
+	}
+	if m.directiveNotice != "" {
+		m.directiveNotice = ""
+		m.directiveNoticeID++
+	}
+	return m, nil
 }
 
 func (m Model) handleTranslationError(msg core.TranslationErrorMsg) (Model, tea.Cmd) {
@@ -352,11 +364,14 @@ func (m Model) handleTranslationError(msg core.TranslationErrorMsg) (Model, tea.
 	m.Loading = false
 	m.Error = msg.Error
 	m.LastFailed = &core.TranslationRecord{
-		ID:         msg.RequestID,
-		Source:     msg.Source,
-		Error:      msg.Error,
-		SourceLang: msg.SourceLang,
-		TargetLang: msg.TargetLang,
+		ID:                msg.RequestID,
+		Source:            msg.Source,
+		Error:             msg.Error,
+		SourceLang:        msg.SourceLang,
+		TargetLang:        msg.TargetLang,
+		Directive:         msg.Directive,
+		DefaultTargetLang: msg.DefaultTargetLang,
+		Instruction:       msg.Instruction,
 	}
 	m = m.syncInputLayout()
 
@@ -373,7 +388,13 @@ func (m Model) handleRetry() (Model, tea.Cmd) {
 	m.Error = ""
 	m = m.recalcViewportHeight()
 	last := *m.LastFailed
-	return m.startTranslation(last.Source, last.SourceLang, last.TargetLang)
+	return m.startPreparedTranslation(translator.TranslationRequest{
+		Text:              last.Source,
+		SourceLang:        last.SourceLang,
+		TargetLang:        last.TargetLang,
+		DefaultTargetLang: last.DefaultTargetLang,
+		Instruction:       last.Instruction,
+	}, last.Directive)
 }
 
 func (m Model) handleDismissError() (Model, tea.Cmd) {
@@ -455,7 +476,8 @@ func (m Model) handleInputKeyPress(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 		m.Error = ""
 		m.Loading = true
 		m = m.recalcViewportHeight()
-		return m.startTranslation(text, m.sourceLang, m.targetLang)
+		req, parsed := m.prepareTranslationRequest(text, m.sourceLang, m.targetLang, true)
+		return m.startPreparedTranslation(req, parsed.RawDirective)
 	}
 
 	var cmd tea.Cmd

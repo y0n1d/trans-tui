@@ -93,6 +93,17 @@ type TranslationConfig struct {
 	// start-up, so client and server must agree on it. The languages are
 	// deliberately not part of it — they are per-invocation settings.
 	SystemPrompt string `toml:"system_prompt"`
+	// DirectiveDelimiter separates source text from an optional inline
+	// directive (e.g., "你好 | ja" or "hello || formal"). Supports both
+	// single-character (such as "|") and multi-character (such as "||", ">>",
+	// "::") delimiters. Backslash escapes a literal delimiter ("\|"), so "\"
+	// and newlines ("\n", "\r") are not allowed inside the delimiter. Empty
+	// ("" — whether omitted or set explicitly) defaults to
+	// DefaultDirectiveDelimiter ("|").
+	//
+	// Part of the config fingerprint: directive parsing runs on the server,
+	// so client and server must agree on the configured delimiter.
+	DirectiveDelimiter string `toml:"directive_delimiter"`
 }
 
 // DefaultSystemPrompt is the built-in base translation strategy prompt. It
@@ -100,6 +111,10 @@ type TranslationConfig struct {
 // before translation.system_prompt became configurable, so configs without
 // the field keep byte-identical behaviour.
 const DefaultSystemPrompt = "You are a professional translator. Translate the user's text accurately and naturally."
+
+// DefaultDirectiveDelimiter is the default separator between source text and
+// an optional inline directive.
+const DefaultDirectiveDelimiter = "|"
 
 // KeyBindingsConfig holds configurable TUI key bindings.
 // Each field is a list of key strings accepted by Bubble Tea
@@ -535,6 +550,12 @@ target_lang = "auto"
 # "Return ONLY the translated text, nothing else." constraint are appended
 # automatically by trans-tui. Empty string = use the built-in default prompt.
 system_prompt = """You are a professional translator. Translate the user's text accurately and naturally."""
+# Inline directive delimiter (default "|"). Appending "<delimiter> <directive>"
+# after source text overrides the target language or adds instructions (e.g.
+# "你好 | ja", "hello | formal"). Supports single-character ("|") and
+# multi-character ("||", ">>", "::") delimiters. Escape a literal delimiter
+# with a backslash (e.g. "\|"). Empty string = default "|".
+directive_delimiter = "|"
 
 [ocr]
 # OCR provider: "baidu"
@@ -1006,11 +1027,17 @@ func normalizeProviderFields(
 	}
 }
 
-// normalizeTranslation treats an explicitly empty system_prompt exactly like
-// an omitted one, so behaviour and fingerprints stay identical for both.
+// normalizeTranslation treats an explicitly empty system_prompt or
+// directive_delimiter exactly like an omitted one, so behaviour and
+// fingerprints stay identical for both. Intentional spaces in a non-blank
+// multi-character directive_delimiter (e.g. " -> ") are preserved verbatim;
+// whitespace-only values are left intact for Validate to reject.
 func (c *Config) normalizeTranslation() {
 	if c.Translation.SystemPrompt == "" {
 		c.Translation.SystemPrompt = DefaultSystemPrompt
+	}
+	if c.Translation.DirectiveDelimiter == "" {
+		c.Translation.DirectiveDelimiter = DefaultDirectiveDelimiter
 	}
 }
 
@@ -1138,6 +1165,12 @@ func (c Config) Validate() error {
 	}
 	if c.Translation.TargetLang == "" {
 		return fmt.Errorf("translation.target_lang must not be empty (use \"auto\" or a language code)")
+	}
+	if strings.TrimSpace(c.Translation.DirectiveDelimiter) == "" {
+		return fmt.Errorf("translation.directive_delimiter must not be empty or whitespace-only")
+	}
+	if strings.ContainsAny(c.Translation.DirectiveDelimiter, "\n\r\\") {
+		return fmt.Errorf("translation.directive_delimiter must not contain newlines or backslash (got %q)", c.Translation.DirectiveDelimiter)
 	}
 	if len(c.TTS.Command) > 0 && strings.TrimSpace(c.TTS.Command[0]) == "" {
 		return fmt.Errorf("tts.command[0] must not be empty")
@@ -1270,16 +1303,18 @@ type fingerprintInput struct {
 	// Appearance, keybindings, navigation, and TTS are part of the fingerprint:
 	// a client whose TUI would render, bind keys, or speak text differently
 	// from the running server must not attach to it. The translation system
-	// prompt is part of it too: it is fixed in the provider at server start-up,
-	// so a client with a different prompt must not reuse that server.
-	// Translation languages are deliberately excluded — they are per-invocation
-	// settings, sent with every request, not provider identity.
+	// prompt and directive delimiter are part of it too: they are fixed in the
+	// server at start-up, so a client with different settings must not reuse
+	// that server. Translation languages are deliberately excluded — they are
+	// per-invocation settings, sent with every request, not provider identity.
 	Appearance  AppearanceConfig  `json:"appearance"`
 	KeyBindings KeyBindingsConfig `json:"keybindings"`
 	Navigation  NavigationConfig  `json:"navigation"`
 	TTS         TTSConfig         `json:"tts"`
 	// TranslationSystemPrompt is the resolved translation.system_prompt.
 	TranslationSystemPrompt string `json:"translation_system_prompt"`
+	// TranslationDirectiveDelimiter is the resolved translation.directive_delimiter.
+	TranslationDirectiveDelimiter string `json:"translation_directive_delimiter"`
 }
 
 // Fingerprint identifies the configuration a server was started with, so a
@@ -1302,12 +1337,13 @@ func (c Config) Fingerprint() string {
 		// Proxy is deliberately part of the fingerprint: proxy=true and
 		// proxy=false leave the process through different network egresses,
 		// so a client and server disagreeing on it must not share a socket.
-		Proxy:                   c.Provider.Proxy,
-		Appearance:              c.Appearance,
-		KeyBindings:             c.KeyBindings,
-		Navigation:              c.Navigation,
-		TTS:                     c.TTS,
-		TranslationSystemPrompt: c.Translation.SystemPrompt,
+		Proxy:                         c.Provider.Proxy,
+		Appearance:                    c.Appearance,
+		KeyBindings:                   c.KeyBindings,
+		Navigation:                    c.Navigation,
+		TTS:                           c.TTS,
+		TranslationSystemPrompt:       c.Translation.SystemPrompt,
+		TranslationDirectiveDelimiter: c.Translation.DirectiveDelimiter,
 	}
 
 	switch c.Provider.Type {

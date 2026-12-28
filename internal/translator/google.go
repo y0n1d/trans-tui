@@ -141,10 +141,16 @@ func (p *GoogleProvider) Translate(ctx context.Context, req TranslationRequest) 
 		return TranslationResult{}, fmt.Errorf("API returned empty translation")
 	}
 
-	return TranslationResult{
+	res := TranslationResult{
 		Translation: translated,
 		Provider:    "google",
-	}, nil
+		TargetLang:  req.TargetLang,
+	}
+	if strings.TrimSpace(req.Instruction) != "" {
+		res.DirectiveIgnored = true
+		res.DirectiveNotice = "directive ignored: provider does not support instructions"
+	}
+	return res, nil
 }
 
 // sanitizeURLError strips the "key" query parameter from *url.Error URLs while

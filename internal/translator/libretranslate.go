@@ -121,8 +121,14 @@ func (p *LibreTranslateProvider) Translate(ctx context.Context, req TranslationR
 		return TranslationResult{}, fmt.Errorf("API returned empty translation")
 	}
 
-	return TranslationResult{
+	res := TranslationResult{
 		Translation: translated,
 		Provider:    "libretranslate",
-	}, nil
+		TargetLang:  req.TargetLang,
+	}
+	if strings.TrimSpace(req.Instruction) != "" {
+		res.DirectiveIgnored = true
+		res.DirectiveNotice = "directive ignored: provider does not support instructions"
+	}
+	return res, nil
 }

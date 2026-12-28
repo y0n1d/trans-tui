@@ -479,3 +479,129 @@ func TestCommandProvider_PreCanceledContextDoesNotSpawn(t *testing.T) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
 }
+
+func TestCommandProvider_DirectiveHandlingAndTargetLang(t *testing.T) {
+	t.Setenv("GO_WANT_COMMAND_HELPER_PROCESS", "1")
+
+	p := NewCommandProvider(CommandConfig{
+		Command: helperCommand("echo"),
+		Model:   "argos-local",
+	})
+
+	t.Run("without instruction keeps DirectiveIgnored false", func(t *testing.T) {
+		res, err := p.Translate(context.Background(), TranslationRequest{
+			Text:       "hello",
+			SourceLang: "en",
+			TargetLang: "zh",
+		})
+		if err != nil {
+			t.Fatalf("Translate: %v", err)
+		}
+		if res.TargetLang != "zh" {
+			t.Errorf("TargetLang = %q, want %q", res.TargetLang, "zh")
+		}
+		if res.DirectiveIgnored {
+			t.Errorf("DirectiveIgnored = true, want false")
+		}
+		if res.DirectiveNotice != "" {
+			t.Errorf("DirectiveNotice = %q, want empty", res.DirectiveNotice)
+		}
+	})
+
+	t.Run("with instruction translates cleanly and marks DirectiveIgnored", func(t *testing.T) {
+		res, err := p.Translate(context.Background(), TranslationRequest{
+			Text:        "hello",
+			SourceLang:  "en",
+			TargetLang:  "zh",
+			Instruction: "简写",
+		})
+		if err != nil {
+			t.Fatalf("Translate: %v", err)
+		}
+		if res.Translation != "[en->zh] hello" {
+			t.Errorf("Translation = %q, want %q", res.Translation, "[en->zh] hello")
+		}
+		if res.TargetLang != "zh" {
+			t.Errorf("TargetLang = %q, want %q", res.TargetLang, "zh")
+		}
+		if !res.DirectiveIgnored {
+			t.Errorf("DirectiveIgnored = false, want true")
+		}
+		if res.DirectiveNotice != "offline provider: directive ignored" {
+			t.Errorf("DirectiveNotice = %q, want %q", res.DirectiveNotice, "offline provider: directive ignored")
+		}
+	})
+
+	t.Run("target override only reverts to DefaultTargetLang and marks DirectiveIgnored", func(t *testing.T) {
+		res, err := p.Translate(context.Background(), TranslationRequest{
+			Text:              "你好",
+			SourceLang:        "auto",
+			TargetLang:        "ja",
+			DefaultTargetLang: "en",
+		})
+		if err != nil {
+			t.Fatalf("Translate: %v", err)
+		}
+		if res.Translation != "[auto->en] 你好" {
+			t.Errorf("Translation = %q, want %q", res.Translation, "[auto->en] 你好")
+		}
+		if res.TargetLang != "en" {
+			t.Errorf("TargetLang = %q, want %q", res.TargetLang, "en")
+		}
+		if !res.DirectiveIgnored {
+			t.Errorf("DirectiveIgnored = false, want true")
+		}
+		if res.DirectiveNotice != "offline provider: directive ignored" {
+			t.Errorf("DirectiveNotice = %q, want %q", res.DirectiveNotice, "offline provider: directive ignored")
+		}
+	})
+
+	t.Run("target override and instruction both revert and mark DirectiveIgnored", func(t *testing.T) {
+		res, err := p.Translate(context.Background(), TranslationRequest{
+			Text:              "你好",
+			SourceLang:        "auto",
+			TargetLang:        "ja",
+			DefaultTargetLang: "en",
+			Instruction:       "简写",
+		})
+		if err != nil {
+			t.Fatalf("Translate: %v", err)
+		}
+		if res.Translation != "[auto->en] 你好" {
+			t.Errorf("Translation = %q, want %q", res.Translation, "[auto->en] 你好")
+		}
+		if res.TargetLang != "en" {
+			t.Errorf("TargetLang = %q, want %q", res.TargetLang, "en")
+		}
+		if !res.DirectiveIgnored {
+			t.Errorf("DirectiveIgnored = false, want true")
+		}
+		if res.DirectiveNotice != "offline provider: directive ignored" {
+			t.Errorf("DirectiveNotice = %q, want %q", res.DirectiveNotice, "offline provider: directive ignored")
+		}
+	})
+
+	t.Run("explicit non-override when DefaultTargetLang equals TargetLang keeps DirectiveIgnored false", func(t *testing.T) {
+		res, err := p.Translate(context.Background(), TranslationRequest{
+			Text:              "你好",
+			SourceLang:        "auto",
+			TargetLang:        "ja",
+			DefaultTargetLang: "ja",
+		})
+		if err != nil {
+			t.Fatalf("Translate: %v", err)
+		}
+		if res.Translation != "[auto->ja] 你好" {
+			t.Errorf("Translation = %q, want %q", res.Translation, "[auto->ja] 你好")
+		}
+		if res.TargetLang != "ja" {
+			t.Errorf("TargetLang = %q, want %q", res.TargetLang, "ja")
+		}
+		if res.DirectiveIgnored {
+			t.Errorf("DirectiveIgnored = true, want false")
+		}
+		if res.DirectiveNotice != "" {
+			t.Errorf("DirectiveNotice = %q, want empty", res.DirectiveNotice)
+		}
+	})
+}

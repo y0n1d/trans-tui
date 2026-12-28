@@ -19,6 +19,7 @@
 - **鼠标选择与剪贴板** — 拖拽选中原文、译文或 OCR 文本松手即通过 OSC52（`stderr`，兼容 SSH）自动复制；单击锁定卡片配合 `c`（`copy_record`）复制
 - **可插拔 Provider** — 支持 OpenAI 兼容（含无密钥本地服务）、Google Translate、DeepL、LibreTranslate、本地 `command` 以及自动降级 `[provider.fallback]`
 - **自动语言检测** — 中文输入翻译为英文，其他语言翻译为中文
+- **行内翻译指令** — 在 TUI 手动输入或 CLI 位置参数后追加 `| <目标语言/指令>`，按需覆盖目标语言或附加 LLM 翻译要求（可配置分隔符、输入实时预览、仅在线生效并在离线降级时安全忽略）
 - **可选模块化扩展** — 独立 OCR 命令行工具（`trans-ocr`）、外部本地英文朗读钩子（`[tts]`）、离线 Argos / 本地大模型降级，以及可选 Wayland 合成器脚本
 
 ## 最小核心与可选扩展
@@ -62,10 +63,14 @@ go install github.com/y0n1d/trans-tui/cmd/trans-ocr@latest
 
 ## 使用方法
 
-直接翻译文本：
+直接翻译文本（支持行内指令或 `-t`/`--target`）：
 
 ```bash
 trans-tui "Hello world"
+trans-tui "今天天气不错 | ja"
+trans-tui "把这段话翻译一下 | 简写"
+trans-tui -t ja "你好"
+trans-tui --no-directives "cat a | grep b"
 ```
 
 通过 stdin 管道输入：
@@ -112,6 +117,8 @@ trans-tui --check-running -c /path/to/config.toml
 | 选项 | 说明 |
 |------|------|
 | `-i`, `--input` | 启动时直接打开交互式输入面板 |
+| `-t`, `--target LANG` | 覆盖本次调用的目标语言（例如 `trans-tui -t ja "你好"`） |
+| `--no-directives` | 禁用本次调用的行内指令解析 |
 | `--display` | 仅展示文本而不进行翻译（例如 OCR 输出） |
 | `-c`, `--config PATH` | 指定自定义配置文件路径 |
 | `--check-running` | 若服务端正在运行则退出 `0`，否则退出 `1`（仅作为首个参数识别；可后接 `-c`/`--config`） |
@@ -119,6 +126,25 @@ trans-tui --check-running -c /path/to/config.toml
 | `-v`, `--version` | 显示版本号并退出（仅作为首个参数识别） |
 
 **输入解析规则：** 位置参数文本优先级最高（高于 `-i` 与管道 stdin）；当未传位置参数但传入 `-i`/`--input` 时，直接打开交互式输入模式且**不会**读取管道 stdin；否则在存在管道 stdin 时读取 stdin。
+
+### 行内翻译指令
+
+在 TUI 手动输入（`,` 或 `-i`）和 CLI 位置参数文本（`trans-tui "text | directive"`）中，可在原文后追加已配置的分隔符（默认为 `|`）以及目标语言和/或自由格式指令：
+
+- **覆盖目标语言**（支持所有在线 Provider：`openai-compatible`、`google`、`deepl`、`libretranslate`）：
+  - `今天天气不错 | ja`
+  - `今天天气不错 | 日语`
+  - `Hello | fr`
+- **自由格式 LLM 指令**（仅 `openai-compatible` 生效）：
+  - `把这段话翻译一下 | 简写`
+  - `你好 | 日语 简写`
+  - `今天开会 | 翻译成日语并更正式`
+- **转义字面分隔符** — 在分隔符前加 `\` 将其视为普通原文（例如 `cat a \| grep b`；当 `directive_delimiter = "||"` 时写作 `\||`）。
+- **管道文本安全保护** — 通过 stdin 管道传入的文本（包括 Wayland 脚本 `contrib/selection-translate.sh` 和 `contrib/grim-ocr-translate.sh`）默认**不**解析行内指令，因此包含 `|` 的 shell 管道命令、Markdown 表格、代码和 OCR 文本不会被意外截断。对于 CLI 位置参数调用，也可传入 `--no-directives` 显式关闭解析。
+- **实时预览** — 在 TUI 输入模式键入时，状态栏会在提交前实时预览识别到的目标语言和/或指令。
+- **仅在线生效与降级行为**：
+  - **离线降级**（例如本地 Argos `command` provider）— 行内指令仅在线生效。当请求交由离线降级后端处理时，`trans-tui` 会剥离指令、将通过指令覆盖的目标语言回退为默认自动目标（`en`/`zh`）并继续正常翻译，同时在 TUI 状态栏和卡片顶部边框提示 `ignored`。
+  - **在线非 LLM Provider**（`google`、`deepl`、`libretranslate`）— 遵循结构化目标语言覆盖（如 `| ja`），忽略自由格式指令并在状态栏给出提示，同时继续正常翻译。
 
 ## 配置
 
@@ -169,6 +195,19 @@ API key 从环境变量读取 — 切勿在配置文件中存储真实的 key。
 
 省略该字段（或设为 `""`）时使用内置默认 prompt。该字段只对接受 LLM system prompt 的 provider 生效，目前是 `openai-compatible`（包括将其用作 `[provider.fallback]` 时）；`google`、`deepl`、`libretranslate` 与 `command` 会忽略它。prompt 在 server 启动时即固定，因此参与 IPC 配置指纹：修改后需要重启正在运行的 server。
 
+#### `directive_delimiter`
+
+`[translation].directive_delimiter` 用于配置分隔原文与可选行内指令的分隔符（参见[行内翻译指令](#行内翻译指令)），默认为 `"|"`（省略或设为 `""` 时均使用 `"|"`）。
+
+```toml
+[translation]
+directive_delimiter = "|"    # 或多字符分隔符，如 "||"、">>"、"::"、" -> "
+```
+
+- 支持任意单字符或多字符字符串（例如 `"|"`、`"||"`、`">>"`、`"::"`、`" -> "`）。
+- 不得为纯空白，且不得包含换行符（`\n`、`\r`）或 `\`（`\` 用于转义字面分隔符）。
+- 参与 IPC 配置指纹：修改后需要重启正在运行的 `trans-tui` 实例。
+
 #### `[provider.fallback]`
 
 可以在 `[provider.fallback]` 下配置可选的降级（fallback）provider，使 `trans-tui` 在主 provider 不可用（例如断网或远端故障）时自动切换到本地或备用后端。`[provider.fallback].proxy` 默认为 `true`（本地后端请设为 `false`），`timeout` 默认为 `30`。
@@ -188,6 +227,7 @@ model = "argos"
 
 - **触发条件** — 网络/连接错误（DNS 解析失败、连接被拒/重置/不可达、意外 EOF）、超时（HTTP 连接/请求超时或 `command` 超时），以及瞬态 HTTP 状态码（`5xx`、`408`、`429`）。
 - **跳过条件** — 用户主动取消或被更新请求取代（superseded）、缺少 API key 环境变量、其余所有 HTTP `4xx`（`400`、`401`、`403`、`404`、`422` 等）及非 200 的 `<400` 响应、JSON 解析/空译文/响应体超过 1 MiB 错误，以及非超时的 `command` 退出失败或找不到可执行文件。
+- **行内指令** — 行内指令仅在线生效。当离线降级处理请求时，`trans-tui` 会剥离指令、将通过指令覆盖的目标语言回退为默认自动目标（`en`/`zh`）并继续正常翻译，同时在 TUI 状态栏和卡片顶部边框显示 `ignored`。
 - **界面标识** — 通过 fallback 产出的译文会在卡片底部边框的模型标签后显示 `(fallback)`（例如 `argos (fallback)`；若 provider 无模型名则显示 `<provider> (fallback)`）。
 - **配置指纹** — `[provider.fallback]` 参与 IPC 配置指纹。省略 `[provider.fallback]`（或保持 `type = ""`）即关闭降级。
 
@@ -275,7 +315,7 @@ duration_ms = 1500
 
 Unix socket 位于 `$XDG_RUNTIME_DIR/trans-tui.sock`（回退至 `$TMPDIR/trans-tui/trans-tui.sock`）。当新的 `trans-tui` 调用尝试附着到已运行的 server 时，会校验 SHA-256 配置指纹，不一致时拒绝附着：
 
-- **纳入指纹**：当前生效的主 `[provider]` 配置、当前生效的 `[provider.fallback]` 配置、`[appearance]`、`[keybindings]`、`[navigation]`、`[tts]` 以及解析后的 `[translation].system_prompt`。
+- **纳入指纹**：当前生效的主 `[provider]` 配置、当前生效的 `[provider.fallback]` 配置、`[appearance]`、`[keybindings]`、`[navigation]`、`[tts]` 以及解析后的 `[translation].system_prompt` 与 `[translation].directive_delimiter`。
 - **不纳入指纹**：`[translation].source_lang` / `target_lang`（随每条请求下发）、`[ocr]` 以及未启用的 provider 子段。
 
 ## Provider

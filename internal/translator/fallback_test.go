@@ -416,3 +416,186 @@ func TestFallbackTranslator_NilGuards(t *testing.T) {
 		t.Errorf("err = %v, want primaryErr when fallback is nil", err)
 	}
 }
+
+func TestFallbackTranslator_DirectiveDegradation(t *testing.T) {
+	cases := []struct {
+		name            string
+		req             TranslationRequest
+		wantFallbackTgt string
+		wantIgnored     bool
+		wantNotice      string
+	}{
+		{
+			name: "instruction only strips instruction and notifies",
+			req: TranslationRequest{
+				Text:        "人工智能",
+				SourceLang:  "auto",
+				TargetLang:  "en",
+				Instruction: "简写",
+			},
+			wantFallbackTgt: "en",
+			wantIgnored:     true,
+			wantNotice:      "offline fallback: directive ignored",
+		},
+		{
+			name: "target override only reverts target and notifies",
+			req: TranslationRequest{
+				Text:              "你好",
+				SourceLang:        "auto",
+				TargetLang:        "ja",
+				DefaultTargetLang: "en",
+			},
+			wantFallbackTgt: "en",
+			wantIgnored:     true,
+			wantNotice:      "offline fallback: directive ignored",
+		},
+		{
+			name: "both instruction and target override strip and revert",
+			req: TranslationRequest{
+				Text:              "你好",
+				SourceLang:        "auto",
+				TargetLang:        "ja",
+				DefaultTargetLang: "en",
+				Instruction:       "更正式",
+			},
+			wantFallbackTgt: "en",
+			wantIgnored:     true,
+			wantNotice:      "offline fallback: directive ignored",
+		},
+		{
+			name: "neither instruction nor target override keeps DirectiveIgnored false",
+			req: TranslationRequest{
+				Text:       "你好",
+				SourceLang: "auto",
+				TargetLang: "en",
+			},
+			wantFallbackTgt: "en",
+			wantIgnored:     false,
+			wantNotice:      "",
+		},
+		{
+			name: "matching DefaultTargetLang and whitespace instruction keeps DirectiveIgnored false",
+			req: TranslationRequest{
+				Text:              "你好",
+				SourceLang:        "auto",
+				TargetLang:        "en",
+				DefaultTargetLang: "en",
+				Instruction:       "   ",
+			},
+			wantFallbackTgt: "en",
+			wantIgnored:     false,
+			wantNotice:      "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotPrimaryReq, gotFallbackReq TranslationRequest
+			primary := &stubTranslator{
+				fn: func(ctx context.Context, req TranslationRequest) (TranslationResult, error) {
+					gotPrimaryReq = req
+					return TranslationResult{}, fmt.Errorf("request failed: %w", syscall.ECONNREFUSED)
+				},
+			}
+			fallback := &stubTranslator{
+				fn: func(ctx context.Context, req TranslationRequest) (TranslationResult, error) {
+					gotFallbackReq = req
+					return TranslationResult{
+						Translation: "hello",
+						Provider:    "command",
+						Model:       "argos-local",
+					}, nil
+				},
+			}
+
+			ft := NewFallbackTranslator(primary, fallback)
+			res, err := ft.Translate(context.Background(), tc.req)
+			if err != nil {
+				t.Fatalf("Translate: %v", err)
+			}
+
+			if gotPrimaryReq != tc.req {
+				t.Errorf("primary received %+v, want %+v", gotPrimaryReq, tc.req)
+			}
+			if gotFallbackReq.Instruction != "" {
+				t.Errorf("fallback received Instruction = %q, want empty", gotFallbackReq.Instruction)
+			}
+			if gotFallbackReq.TargetLang != tc.wantFallbackTgt {
+				t.Errorf("fallback received TargetLang = %q, want %q", gotFallbackReq.TargetLang, tc.wantFallbackTgt)
+			}
+			if gotFallbackReq.DefaultTargetLang != "" {
+				t.Errorf("fallback received DefaultTargetLang = %q, want empty", gotFallbackReq.DefaultTargetLang)
+			}
+			if gotFallbackReq.Text != tc.req.Text {
+				t.Errorf("fallback received Text = %q, want %q", gotFallbackReq.Text, tc.req.Text)
+			}
+
+			if !res.UsedFallback {
+				t.Errorf("UsedFallback = false, want true")
+			}
+			if res.TargetLang != tc.wantFallbackTgt {
+				t.Errorf("TargetLang = %q, want %q", res.TargetLang, tc.wantFallbackTgt)
+			}
+			if res.DirectiveIgnored != tc.wantIgnored {
+				t.Errorf("DirectiveIgnored = %v, want %v", res.DirectiveIgnored, tc.wantIgnored)
+			}
+			if res.DirectiveNotice != tc.wantNotice {
+				t.Errorf("DirectiveNotice = %q, want %q", res.DirectiveNotice, tc.wantNotice)
+			}
+			if res.Model != "argos-local (fallback)" {
+				t.Errorf("Model = %q, want %q", res.Model, "argos-local (fallback)")
+			}
+		})
+	}
+}
+
+func TestFallbackTranslator_EndToEndDirectiveDegradationWithCommand(t *testing.T) {
+	t.Setenv("GO_WANT_COMMAND_HELPER_PROCESS", "1")
+	t.Setenv("FALLBACK_DIR_E2E_KEY", "test-key")
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+
+	primary := NewOpenAICompatibleProvider(OpenAICompatibleConfig{
+		BaseURL:    "http://" + addr,
+		Model:      "gpt-4o-mini",
+		APIKeyEnv:  "FALLBACK_DIR_E2E_KEY",
+		TimeoutSec: 2,
+		Proxy:      false,
+	})
+	fallback := NewCommandProvider(CommandConfig{
+		Command: helperCommand("echo"),
+		Model:   "argos-local",
+	})
+
+	ft := NewFallbackTranslator(primary, fallback)
+	res, err := ft.Translate(context.Background(), TranslationRequest{
+		Text:              "你好",
+		SourceLang:        "zh",
+		TargetLang:        "ja",
+		DefaultTargetLang: "en",
+		Instruction:       "更正式",
+	})
+	if err != nil {
+		t.Fatalf("Translate: %v", err)
+	}
+	if res.Translation != "[zh->en] 你好" {
+		t.Errorf("Translation = %q, want %q", res.Translation, "[zh->en] 你好")
+	}
+	if !res.UsedFallback {
+		t.Errorf("UsedFallback = false, want true")
+	}
+	if res.TargetLang != "en" {
+		t.Errorf("TargetLang = %q, want %q", res.TargetLang, "en")
+	}
+	if !res.DirectiveIgnored {
+		t.Errorf("DirectiveIgnored = false, want true")
+	}
+	if res.DirectiveNotice != "offline fallback: directive ignored" {
+		t.Errorf("DirectiveNotice = %q, want %q", res.DirectiveNotice, "offline fallback: directive ignored")
+	}
+}

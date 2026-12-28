@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"regexp"
+	"strings"
 	"syscall"
 	"time"
 
@@ -150,18 +151,58 @@ func IsRunning(cfg config.Config) bool {
 	return isAlive(cfg.SocketPath)
 }
 
+// RunOptions configures a single CLI invocation of the runtime.
+type RunOptions struct {
+	Text           string
+	InputInitial   bool
+	DisplayMode    bool
+	TargetLang     string // optional per-invocation target language override; empty uses cfg.Translation.TargetLang
+	AllowDirective bool   // whether initial CLI/IPC text may be parsed for inline directives
+}
+
+func effectiveTargetLang(override string, cfg config.Config) string {
+	if trimmed := strings.TrimSpace(override); trimmed != "" {
+		return trimmed
+	}
+	return cfg.Translation.TargetLang
+}
+
+func newService(prov translator.Translator, cfg config.Config) *core.Service {
+	svc := core.NewService(prov)
+	if cfg.Translation.DirectiveDelimiter != "" {
+		svc.SetDirectiveDelimiter(cfg.Translation.DirectiveDelimiter)
+	}
+	return svc
+}
+
 func Run(text string, inputInitial, displayMode bool, cfg config.Config) {
-	if err := run(os.Stdout, text, inputInitial, displayMode, cfg); err != nil {
+	RunWithOptions(RunOptions{
+		Text:         text,
+		InputInitial: inputInitial,
+		DisplayMode:  displayMode,
+	}, cfg)
+}
+
+func RunWithOptions(opts RunOptions, cfg config.Config) {
+	if err := runWithOptions(os.Stdout, opts, cfg); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
 }
 
 func run(stdout io.Writer, text string, inputInitial, displayMode bool, cfg config.Config) error {
+	return runWithOptions(stdout, RunOptions{
+		Text:         text,
+		InputInitial: inputInitial,
+		DisplayMode:  displayMode,
+	}, cfg)
+}
+
+func runWithOptions(stdout io.Writer, opts RunOptions, cfg config.Config) error {
 	if isAlive(cfg.SocketPath) {
-		return clientExchange(stdout, cfg.SocketPath, text, inputInitial, displayMode, cfg)
+		return clientExchangeWithOptions(stdout, cfg.SocketPath, opts, cfg)
 	}
-	return runServer(stdout, text, inputInitial, displayMode, cfg)
+	return runServerWithOptions(stdout, opts, cfg)
 }
 
 // clientExchange performs the whole client-side conversation with an already
@@ -170,6 +211,14 @@ func run(stdout io.Writer, text string, inputInitial, displayMode bool, cfg conf
 // mode is written to stdout; every failure is returned as an error instead of
 // exiting, so tests cover this production code directly.
 func clientExchange(stdout io.Writer, socketPath, text string, inputInitial, displayMode bool, cfg config.Config) error {
+	return clientExchangeWithOptions(stdout, socketPath, RunOptions{
+		Text:         text,
+		InputInitial: inputInitial,
+		DisplayMode:  displayMode,
+	}, cfg)
+}
+
+func clientExchangeWithOptions(stdout io.Writer, socketPath string, opts RunOptions, cfg config.Config) error {
 	statusID := generateID()
 	statusResp, err := ipc.SendRequest(socketPath, ipc.Request{
 		Version:   ipc.ProtocolVersion,
@@ -192,7 +241,7 @@ func clientExchange(stdout io.Writer, socketPath, text string, inputInitial, dis
 		return errors.New("existing server uses a different configuration.\nStop the running server or use matching configuration.")
 	}
 
-	if inputInitial {
+	if opts.InputInitial {
 		reqID := generateID()
 		resp, err := ipc.SendRequest(socketPath, ipc.Request{
 			Version:   ipc.ProtocolVersion,
@@ -211,7 +260,7 @@ func clientExchange(stdout io.Writer, socketPath, text string, inputInitial, dis
 		return nil
 	}
 
-	if displayMode {
+	if opts.DisplayMode {
 		// Check if server supports display_text capability.
 		hasCap := false
 		for _, cap := range statusResp.Capabilities {
@@ -229,7 +278,7 @@ func clientExchange(stdout io.Writer, socketPath, text string, inputInitial, dis
 			Version:   ipc.ProtocolVersion,
 			Type:      ipc.TypeDisplayText,
 			RequestID: reqID,
-			Text:      text,
+			Text:      opts.Text,
 		})
 		if err != nil {
 			return err
@@ -242,12 +291,13 @@ func clientExchange(stdout io.Writer, socketPath, text string, inputInitial, dis
 
 	reqID := generateID()
 	resp, err := ipc.SendRequest(socketPath, ipc.Request{
-		Version:    ipc.ProtocolVersion,
-		Type:       ipc.TypeTranslate,
-		RequestID:  reqID,
-		Text:       text,
-		SourceLang: cfg.Translation.SourceLang,
-		TargetLang: cfg.Translation.TargetLang,
+		Version:        ipc.ProtocolVersion,
+		Type:           ipc.TypeTranslate,
+		RequestID:      reqID,
+		Text:           opts.Text,
+		SourceLang:     cfg.Translation.SourceLang,
+		TargetLang:     effectiveTargetLang(opts.TargetLang, cfg),
+		AllowDirective: opts.AllowDirective,
 	})
 	if err != nil {
 		return err
@@ -329,15 +379,13 @@ func newIPCHandler(cfg config.Config, svc *core.Service, ipcCh chan<- tea.Msg) f
 			}
 		}
 
+		preparedReq, parsed := svc.PrepareRequest(req.Text, req.SourceLang, req.TargetLang, req.AllowDirective)
+
 		// Tag both start and completion messages with Service's monotonic
 		// sequence number so tui.Model enforces a single latest-wins order
 		// across IPC and TUI requests without holding Service's mutex across
 		// ipcCh sends.
-		result, err := svc.TranslateWithHooks(ctx, translator.TranslationRequest{
-			Text:       req.Text,
-			SourceLang: req.SourceLang,
-			TargetLang: req.TargetLang,
-		}, core.TranslateHooks{
+		result, err := svc.TranslateWithHooks(ctx, preparedReq, core.TranslateHooks{
 			OnStart: func(seq uint64) {
 				sendIPCMsg(ctx, ipcCh, core.TranslationStartedMsg{
 					Seq:       seq,
@@ -357,24 +405,31 @@ func newIPCHandler(cfg config.Config, svc *core.Service, ipcCh chan<- tea.Msg) f
 						return
 					}
 					sendIPCMsg(ctx, ipcCh, core.TranslationErrorMsg{
-						Seq:        seq,
-						RequestID:  req.RequestID,
-						Source:     req.Text,
-						Error:      err.Error(),
-						SourceLang: req.SourceLang,
-						TargetLang: req.TargetLang,
+						Seq:               seq,
+						RequestID:         req.RequestID,
+						Source:            preparedReq.Text,
+						Error:             err.Error(),
+						SourceLang:        preparedReq.SourceLang,
+						TargetLang:        preparedReq.TargetLang,
+						Directive:         parsed.RawDirective,
+						DefaultTargetLang: preparedReq.DefaultTargetLang,
+						Instruction:       preparedReq.Instruction,
 					})
 					return
 				}
 				sendIPCMsg(ctx, ipcCh, core.TranslationResultMsg{
-					Seq:         seq,
-					RequestID:   req.RequestID,
-					Source:      req.Text,
-					Translation: result.Translation,
-					SourceLang:  req.SourceLang,
-					TargetLang:  result.TargetLang,
-					Provider:    result.Provider,
-					Model:       result.Model,
+					Seq:              seq,
+					RequestID:        req.RequestID,
+					Source:           preparedReq.Text,
+					Translation:      result.Translation,
+					SourceLang:       preparedReq.SourceLang,
+					TargetLang:       result.TargetLang,
+					Provider:         result.Provider,
+					Model:            result.Model,
+					Directive:        parsed.RawDirective,
+					DirectiveIgnored: result.DirectiveIgnored,
+					DirectiveNotice:  result.DirectiveNotice,
+					UsedFallback:     result.UsedFallback,
 				})
 			},
 		})
@@ -395,12 +450,16 @@ func newIPCHandler(cfg config.Config, svc *core.Service, ipcCh chan<- tea.Msg) f
 			}
 		}
 		return ipc.Response{
-			Version:     ipc.ProtocolVersion,
-			RequestID:   req.RequestID,
-			OK:          true,
-			Translation: result.Translation,
-			Provider:    result.Provider,
-			Model:       result.Model,
+			Version:          ipc.ProtocolVersion,
+			RequestID:        req.RequestID,
+			OK:               true,
+			Translation:      result.Translation,
+			Provider:         result.Provider,
+			Model:            result.Model,
+			TargetLang:       result.TargetLang,
+			Directive:        parsed.RawDirective,
+			DirectiveIgnored: result.DirectiveIgnored,
+			DirectiveNotice:  result.DirectiveNotice,
 		}
 	}
 }
@@ -484,23 +543,33 @@ func newTUIModel(ctx context.Context, svc *core.Service, text string, inputIniti
 }
 
 func newTUIModelWithSpeaker(ctx context.Context, svc *core.Service, text string, inputInitial, displayMode bool, cfg config.Config, speaker tui.Speaker) tui.Model {
+	return newTUIModelWithOptions(ctx, svc, RunOptions{
+		Text:         text,
+		InputInitial: inputInitial,
+		DisplayMode:  displayMode,
+	}, cfg, speaker)
+}
+
+func newTUIModelWithOptions(ctx context.Context, svc *core.Service, opts RunOptions, cfg config.Config, speaker tui.Speaker) tui.Model {
 	km := tui.NewKeyMapFromBindings(cfg.ResolveKeyBindings())
 	theme := tui.NewTheme(cfg.Appearance)
 
 	return tui.New(
 		core.AppState{},
 		svc,
-		text,
+		opts.Text,
 		cfg.Translation.SourceLang,
-		cfg.Translation.TargetLang,
-		inputInitial,
-		displayMode,
+		effectiveTargetLang(opts.TargetLang, cfg),
+		opts.InputInitial,
+		opts.DisplayMode,
 		km,
 		theme,
 	).
 		WithNavigation(cfg.Navigation).
 		WithContext(ctx).
-		WithSpeaker(speaker)
+		WithSpeaker(speaker).
+		WithDirectiveDelimiter(cfg.Translation.DirectiveDelimiter).
+		WithInitialAllowDirective(opts.AllowDirective)
 }
 
 // runTUIWithShutdown runs the Bubble Tea program while pumping IPC messages
@@ -552,11 +621,19 @@ func runTUIWithShutdown(ctx context.Context, ipcCh <-chan tea.Msg, speaker tui.S
 }
 
 func runServer(stdout io.Writer, text string, inputInitial, displayMode bool, cfg config.Config) error {
+	return runServerWithOptions(stdout, RunOptions{
+		Text:         text,
+		InputInitial: inputInitial,
+		DisplayMode:  displayMode,
+	}, cfg)
+}
+
+func runServerWithOptions(stdout io.Writer, opts RunOptions, cfg config.Config) error {
 	prov, err := newProvider(cfg)
 	if err != nil {
 		return err
 	}
-	svc := core.NewService(prov)
+	svc := newService(prov, cfg)
 
 	ipcCh := make(chan tea.Msg, 10)
 
@@ -588,7 +665,7 @@ func runServer(stdout io.Writer, text string, inputInitial, displayMode bool, cf
 	if !becameServer {
 		// Another instance won the startup race and is now accepting requests.
 		cancel()
-		return clientExchange(stdout, cfg.SocketPath, text, inputInitial, displayMode, cfg)
+		return clientExchangeWithOptions(stdout, cfg.SocketPath, opts, cfg)
 	}
 	defer func() {
 		cancel()
@@ -604,7 +681,7 @@ func runServer(stdout io.Writer, text string, inputInitial, displayMode bool, cf
 			_ = speaker.Stop()
 		}()
 	}
-	tuiModel := newTUIModelWithSpeaker(ctx, svc, text, inputInitial, displayMode, cfg, speaker)
+	tuiModel := newTUIModelWithOptions(ctx, svc, opts, cfg, speaker)
 
 	// WithoutSignalHandler: signals are handled by the NotifyContext above,
 	// which owns cleanup and quits the program. Leaving bubbletea's handler
