@@ -805,7 +805,13 @@ func (m Model) renderTopBorderLine(record core.TranslationRecord, outerWidth int
 		dashCount = 0
 	}
 
-	label := buildTopBorderLabel(baseLabel, record.Directive, record.DirectiveIgnored, dashCount)
+	displayDirective := record.Directive
+	if displayDirective != "" {
+		if parsedTarget, parsedInst := core.ParseDirectiveBody(displayDirective); parsedTarget != "" && strings.EqualFold(parsedTarget, record.TargetLang) {
+			displayDirective = parsedInst
+		}
+	}
+	label := buildTopBorderLabel(baseLabel, displayDirective, record.DirectiveIgnored, dashCount)
 	labelWidth := xansi.StringWidth(label)
 
 	borderTextStyle := recordBorderTextStyle(recStyle)
