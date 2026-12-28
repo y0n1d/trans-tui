@@ -142,7 +142,9 @@ func (m Model) selectSpeakText() (string, bool) {
 	src := strings.TrimSpace(rec.Source)
 	dst := strings.TrimSpace(rec.Translation)
 
-	dstOK := dst != "" && !core.IsChinese(dst)
+	targetLang := strings.ToLower(strings.TrimSpace(rec.TargetLang))
+	dstLangOK := targetLang == "" || targetLang == core.LangAuto || core.IsEnglishTargetLang(targetLang)
+	dstOK := dst != "" && dstLangOK && !core.IsChinese(dst)
 	srcOK := src != "" && !core.IsChinese(src)
 	if dstOK {
 		return dst, true

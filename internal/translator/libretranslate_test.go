@@ -339,6 +339,67 @@ func TestLibreTranslate_APIKeyEnvNotSet(t *testing.T) {
 	}
 }
 
+func TestLibreTranslate_DirectiveHandlingAndTargetLang(t *testing.T) {
+	var receivedReq libreRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&receivedReq); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(libreResponse{TranslatedText: "Hallo"})
+	}))
+	defer server.Close()
+
+	provider := &LibreTranslateProvider{
+		baseURL: server.URL,
+		client:  &http.Client{Timeout: 5 * time.Second},
+	}
+
+	t.Run("without instruction keeps DirectiveIgnored false", func(t *testing.T) {
+		res, err := provider.Translate(context.Background(), TranslationRequest{
+			Text:       "Hello",
+			SourceLang: "en",
+			TargetLang: "de",
+		})
+		if err != nil {
+			t.Fatalf("Translate: %v", err)
+		}
+		if res.TargetLang != "de" {
+			t.Errorf("TargetLang = %q, want %q", res.TargetLang, "de")
+		}
+		if res.DirectiveIgnored {
+			t.Errorf("DirectiveIgnored = true, want false")
+		}
+		if res.DirectiveNotice != "" {
+			t.Errorf("DirectiveNotice = %q, want empty", res.DirectiveNotice)
+		}
+	})
+
+	t.Run("with instruction translates cleanly and marks DirectiveIgnored", func(t *testing.T) {
+		res, err := provider.Translate(context.Background(), TranslationRequest{
+			Text:        "Hello",
+			SourceLang:  "en",
+			TargetLang:  "de",
+			Instruction: "formal",
+		})
+		if err != nil {
+			t.Fatalf("Translate: %v", err)
+		}
+		if receivedReq.Q != "Hello" || receivedReq.Target != "de" {
+			t.Errorf("unexpected wire request: %+v", receivedReq)
+		}
+		if res.TargetLang != "de" {
+			t.Errorf("TargetLang = %q, want %q", res.TargetLang, "de")
+		}
+		if !res.DirectiveIgnored {
+			t.Errorf("DirectiveIgnored = false, want true")
+		}
+		if res.DirectiveNotice == "" {
+			t.Errorf("expected non-empty DirectiveNotice")
+		}
+	})
+}
+
 func containsSubstr(s, substr string) bool {
 	for i := 0; i <= len(s)-len(substr); i++ {
 		if s[i:i+len(substr)] == substr {

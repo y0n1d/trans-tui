@@ -68,3 +68,39 @@ func TestResolveTargetLang(t *testing.T) {
 		})
 	}
 }
+
+func TestIsEnglishTargetLang(t *testing.T) {
+	cases := []struct {
+		lang string
+		want bool
+	}{
+		{"en", true},
+		{"EN", true},
+		{" en ", true},
+		{"en-us", true},
+		{"en-US", true},
+		{"en-GB", true},
+		{"en_us", true},
+		{"en_GB", true},
+		{"english", true},
+		{"English", true},
+		{"", false},
+		{"auto", false},
+		{"zh", false},
+		{"zh-TW", false},
+		{"ja", false},
+		{"fr", false},
+		{"en-", false},
+		{"en_", false},
+		{"eng", false},
+		{"entry", false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.lang, func(t *testing.T) {
+			if got := IsEnglishTargetLang(tc.lang); got != tc.want {
+				t.Errorf("IsEnglishTargetLang(%q) = %v, want %v", tc.lang, got, tc.want)
+			}
+		})
+	}
+}

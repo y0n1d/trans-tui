@@ -48,13 +48,13 @@ fi
 # from the file, so neither the command line nor the environment ever carries
 # it: the inner sh -c reads the file itself, which stays correct at any size.
 if trans-tui --check-running >/dev/null 2>&1; then
-    if ! trans-tui < "$TEXTFILE" >/dev/null 2>"$ERRFILE"; then
+    if ! trans-tui --no-directives < "$TEXTFILE" >/dev/null 2>"$ERRFILE"; then
         notify_err "Translation failed" "$(cat "$ERRFILE")"
         exit 1
     fi
 else
     if ! footclient -E --override key-bindings.clipboard-copy=none --title=Translate \
-        sh -c 'trans-tui < "$1"' sh "$TEXTFILE" 2>"$ERRFILE"; then
+        sh -c 'trans-tui --no-directives < "$1"' sh "$TEXTFILE" 2>"$ERRFILE"; then
         notify_err "Failed to launch trans-tui" "$(cat "$ERRFILE")"
         exit 1
     fi

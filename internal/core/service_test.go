@@ -273,6 +273,28 @@ func TestService_Translate_ConcurrentSafety(t *testing.T) {
 	wg.Wait()
 }
 
+func TestService_DirectiveDelimiter_ConcurrentSafety(t *testing.T) {
+	svc := NewService(&mockTranslator{
+		result: translator.TranslationResult{Translation: "ok", Provider: "mock"},
+	})
+
+	var wg sync.WaitGroup
+	delims := []string{"|", "||", ">>", " -> "}
+	for i := 0; i < 40; i++ {
+		d := delims[i%len(delims)]
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			svc.SetDirectiveDelimiter(d)
+		}()
+		go func() {
+			defer wg.Done()
+			_, _ = svc.PrepareRequest("你好 | ja", LangAuto, LangAuto, true)
+		}()
+	}
+	wg.Wait()
+}
+
 func containsStr(s, substr string) bool {
 	return len(s) >= len(substr) && (s == substr || len(s) > 0 && containsSubstr(s, substr))
 }

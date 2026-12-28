@@ -26,13 +26,13 @@ fi
 [ -s "$SEL" ] || exit 0
 
 if trans-tui --check-running >/dev/null 2>&1; then
-    if ! trans-tui < "$SEL" >/dev/null 2>"$ERRFILE"; then
+    if ! trans-tui --no-directives < "$SEL" >/dev/null 2>"$ERRFILE"; then
         notify_err "Selection translate failed" "$(cat "$ERRFILE")"
         exit 1
     fi
 else
     if ! footclient -E --override key-bindings.clipboard-copy=none --title=Translate \
-        sh -c 'trans-tui < "$1"' sh "$SEL" 2>"$ERRFILE"; then
+        sh -c 'trans-tui --no-directives < "$1"' sh "$SEL" 2>"$ERRFILE"; then
         notify_err "Failed to launch trans-tui" "$(cat "$ERRFILE")"
         exit 1
     fi

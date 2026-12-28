@@ -463,3 +463,161 @@ func TestResponseWithoutCapabilitiesOmitsField(t *testing.T) {
 		t.Error("capabilities field should be omitted when empty")
 	}
 }
+
+func TestProtocolVersionUnchanged(t *testing.T) {
+	if ProtocolVersion != 1 {
+		t.Errorf("ProtocolVersion = %d, want 1", ProtocolVersion)
+	}
+}
+
+func TestRequestAllowDirectiveRoundTripAndOmitEmpty(t *testing.T) {
+	// With AllowDirective=true, field is serialized and survives round-trip.
+	withDir := Request{
+		Version:        ProtocolVersion,
+		Type:           TypeTranslate,
+		RequestID:      "dir-req-1",
+		Text:           "你好 | ja",
+		SourceLang:     "auto",
+		TargetLang:     "auto",
+		AllowDirective: true,
+	}
+
+	data, err := json.Marshal(withDir)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(data, &m); err != nil {
+		t.Fatalf("json.Unmarshal: %v", err)
+	}
+	if got, ok := m["allow_directive"].(bool); !ok || !got {
+		t.Errorf("allow_directive JSON field = %v, want true", m["allow_directive"])
+	}
+
+	var buf bytes.Buffer
+	if err := WriteMessage(&buf, withDir); err != nil {
+		t.Fatalf("WriteMessage: %v", err)
+	}
+	var decoded Request
+	if err := ReadMessage(&buf, &decoded); err != nil {
+		t.Fatalf("ReadMessage: %v", err)
+	}
+	if decoded != withDir {
+		t.Errorf("round-trip mismatch:\n  got  %+v\n  want %+v", decoded, withDir)
+	}
+
+	// With AllowDirective=false, field is omitted for backward compatibility.
+	withoutDir := Request{
+		Version:    ProtocolVersion,
+		Type:       TypeTranslate,
+		RequestID:  "dir-req-2",
+		Text:       "hello",
+		SourceLang: "auto",
+		TargetLang: "auto",
+	}
+	data, err = json.Marshal(withoutDir)
+	if err != nil {
+		t.Fatalf("json.Marshal(withoutDir): %v", err)
+	}
+	m = nil
+	if err := json.Unmarshal(data, &m); err != nil {
+		t.Fatalf("json.Unmarshal(withoutDir): %v", err)
+	}
+	if _, exists := m["allow_directive"]; exists {
+		t.Error("allow_directive should be omitted when false")
+	}
+
+	// Legacy JSON payload without allow_directive decodes cleanly as false.
+	legacyJSON := []byte(`{"version":1,"type":"translate","request_id":"legacy-1","text":"hi","source_lang":"auto","target_lang":"auto"}`)
+	var legacyReq Request
+	if err := json.Unmarshal(legacyJSON, &legacyReq); err != nil {
+		t.Fatalf("json.Unmarshal(legacy): %v", err)
+	}
+	if legacyReq.AllowDirective {
+		t.Error("legacy request without allow_directive should decode AllowDirective=false")
+	}
+}
+
+func TestResponseDirectiveFieldsRoundTripAndOmitEmpty(t *testing.T) {
+	// Populated directive metadata serializes with exact JSON tags and round-trips.
+	withDir := Response{
+		Version:          ProtocolVersion,
+		RequestID:        "dir-resp-1",
+		OK:               true,
+		Translation:      "こんにちは",
+		Provider:         "openai-compatible",
+		Model:            "gpt-4o-mini",
+		TargetLang:       "ja",
+		Directive:        "日语 简写",
+		DirectiveIgnored: true,
+		DirectiveNotice:  "offline fallback ignored directive",
+	}
+
+	data, err := json.Marshal(withDir)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(data, &m); err != nil {
+		t.Fatalf("json.Unmarshal: %v", err)
+	}
+	expected := map[string]any{
+		"target_lang":       "ja",
+		"directive":         "日语 简写",
+		"directive_ignored": true,
+		"directive_notice":  "offline fallback ignored directive",
+	}
+	for k, want := range expected {
+		if m[k] != want {
+			t.Errorf("JSON field %q = %v, want %v", k, m[k], want)
+		}
+	}
+
+	var buf bytes.Buffer
+	if err := WriteMessage(&buf, withDir); err != nil {
+		t.Fatalf("WriteMessage: %v", err)
+	}
+	var decoded Response
+	if err := ReadMessage(&buf, &decoded); err != nil {
+		t.Fatalf("ReadMessage: %v", err)
+	}
+	if decoded.TargetLang != withDir.TargetLang ||
+		decoded.Directive != withDir.Directive ||
+		decoded.DirectiveIgnored != withDir.DirectiveIgnored ||
+		decoded.DirectiveNotice != withDir.DirectiveNotice {
+		t.Errorf("round-trip directive fields mismatch:\n  got  %+v\n  want %+v", decoded, withDir)
+	}
+
+	// Zero-value directive fields are omitted for backward compatibility.
+	plain := Response{
+		Version:     ProtocolVersion,
+		RequestID:   "dir-resp-2",
+		OK:          true,
+		Translation: "hello",
+		Provider:    "openai-compatible",
+		Model:       "gpt-4o-mini",
+	}
+	data, err = json.Marshal(plain)
+	if err != nil {
+		t.Fatalf("json.Marshal(plain): %v", err)
+	}
+	m = nil
+	if err := json.Unmarshal(data, &m); err != nil {
+		t.Fatalf("json.Unmarshal(plain): %v", err)
+	}
+	for _, field := range []string{"target_lang", "directive", "directive_ignored", "directive_notice"} {
+		if _, exists := m[field]; exists {
+			t.Errorf("%s should be omitted when zero", field)
+		}
+	}
+
+	// Legacy JSON payload without directive fields decodes cleanly.
+	legacyJSON := []byte(`{"version":1,"request_id":"legacy-resp","ok":true,"translation":"hi","provider":"deepl","model":"deepl"}`)
+	var legacyResp Response
+	if err := json.Unmarshal(legacyJSON, &legacyResp); err != nil {
+		t.Fatalf("json.Unmarshal(legacy): %v", err)
+	}
+	if legacyResp.TargetLang != "" || legacyResp.Directive != "" || legacyResp.DirectiveIgnored || legacyResp.DirectiveNotice != "" {
+		t.Errorf("legacy response decoded unexpected directive fields: %+v", legacyResp)
+	}
+}

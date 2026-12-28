@@ -2,24 +2,31 @@ package core
 
 // TranslationResultMsg is a message for a successful translation.
 type TranslationResultMsg struct {
-	Seq         uint64
-	RequestID   string
-	Source      string
-	Translation string
-	SourceLang  string
-	TargetLang  string
-	Provider    string
-	Model       string
+	Seq              uint64
+	RequestID        string
+	Source           string
+	Translation      string
+	SourceLang       string
+	TargetLang       string
+	Provider         string
+	Model            string
+	Directive        string
+	DirectiveIgnored bool
+	DirectiveNotice  string
+	UsedFallback     bool
 }
 
 // TranslationErrorMsg is a message for a failed translation.
 type TranslationErrorMsg struct {
-	Seq        uint64
-	RequestID  string
-	Source     string
-	Error      string
-	SourceLang string
-	TargetLang string
+	Seq               uint64
+	RequestID         string
+	Source            string
+	Error             string
+	SourceLang        string
+	TargetLang        string
+	Directive         string
+	DefaultTargetLang string
+	Instruction       string
 }
 
 // TranslationSupersededMsg reports that a translation was abandoned because a

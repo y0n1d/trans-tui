@@ -83,8 +83,11 @@ func buildSystemPrompt(basePrompt string, req TranslationRequest) string {
 	if req.SourceLang != "" && req.SourceLang != "auto" {
 		fmt.Fprintf(&sb, " The source language is %s.", req.SourceLang)
 	}
-	if req.TargetLang != "" {
+	if req.TargetLang != "" && req.TargetLang != "auto" {
 		fmt.Fprintf(&sb, " Translate to %s.", req.TargetLang)
+	}
+	if instr := strings.TrimSpace(req.Instruction); instr != "" {
+		fmt.Fprintf(&sb, " Follow this additional user instruction (it takes priority for style, brevity, or target language nuances): %s.", instr)
 	}
 
 	sb.WriteString(" Return ONLY the translated text, nothing else.")
@@ -164,5 +167,6 @@ func (p *OpenAICompatibleProvider) Translate(ctx context.Context, req Translatio
 		Translation: translated,
 		Provider:    "openai-compatible",
 		Model:       p.config.Model,
+		TargetLang:  req.TargetLang,
 	}, nil
 }

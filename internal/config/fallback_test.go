@@ -587,24 +587,26 @@ func TestFingerprintBackwardCompatibilityAndFallback(t *testing.T) {
 			LibreTranslate          *LibreTranslateConfig `json:"libretranslate,omitempty"`
 			Appearance              AppearanceConfig      `json:"appearance"`
 			KeyBindings             KeyBindingsConfig     `json:"keybindings"`
-			Navigation              NavigationConfig      `json:"navigation"`
-			TTS                     TTSConfig             `json:"tts"`
-			TranslationSystemPrompt string                `json:"translation_system_prompt"`
+			Navigation                    NavigationConfig      `json:"navigation"`
+			TTS                           TTSConfig             `json:"tts"`
+			TranslationSystemPrompt       string                `json:"translation_system_prompt"`
+			TranslationDirectiveDelimiter string                `json:"translation_directive_delimiter"`
 		}
 
 		cfg := DefaultConfig()
 		openai := cfg.Provider.OpenAI
 		legacy := legacyFingerprintInput{
-			Type:                    cfg.Provider.Type,
-			Timeout:                 cfg.Provider.Timeout,
-			Proxy:                   cfg.Provider.Proxy,
-			APIKeyEnv:               cfg.Provider.APIKeyEnv,
-			OpenAI:                  &openai,
-			Appearance:              cfg.Appearance,
-			KeyBindings:             cfg.KeyBindings,
-			Navigation:              cfg.Navigation,
-			TTS:                     cfg.TTS,
-			TranslationSystemPrompt: cfg.Translation.SystemPrompt,
+			Type:                          cfg.Provider.Type,
+			Timeout:                       cfg.Provider.Timeout,
+			Proxy:                         cfg.Provider.Proxy,
+			APIKeyEnv:                     cfg.Provider.APIKeyEnv,
+			OpenAI:                        &openai,
+			Appearance:                    cfg.Appearance,
+			KeyBindings:                   cfg.KeyBindings,
+			Navigation:                    cfg.Navigation,
+			TTS:                           cfg.TTS,
+			TranslationSystemPrompt:       cfg.Translation.SystemPrompt,
+			TranslationDirectiveDelimiter: cfg.Translation.DirectiveDelimiter,
 		}
 		data, err := json.Marshal(legacy)
 		if err != nil {

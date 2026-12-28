@@ -69,8 +69,12 @@ type Model struct {
 	ttsText            string
 	ttsSeq             uint64
 	ttsCancel          context.CancelFunc
-	ttsNotice          string
-	ttsNoticeID        int
+	ttsNotice             string
+	ttsNoticeID           int
+	directiveDelimiter    string
+	initialAllowDirective bool
+	directiveNotice       string
+	directiveNoticeID     int
 }
 
 // New builds the TUI model. theme comes from tui.NewTheme(config.Appearance)
@@ -87,21 +91,27 @@ func New(initial core.AppState, service *core.Service, text, sourceLang, targetL
 		ta.KeyMap.CopySelection = km.CopySelection
 	}
 
+	delimiter := core.DefaultDirectiveDelimiter
+	if service != nil && service.DirectiveDelimiter() != "" {
+		delimiter = service.DirectiveDelimiter()
+	}
+
 	m := Model{
-		AppState:       initial,
-		service:        service,
-		lastText:       text,
-		sourceLang:     sourceLang,
-		targetLang:     targetLang,
-		clipboard:      osc52ClipboardWrite,
-		textArea:       ta,
-		inputInitial:   inputInitial,
-		displayMode:    displayMode,
-		keyMap:         km,
-		theme:          theme,
-		selectedRecord: len(initial.Records) - 1,
-		clickRecord:    -1,
-		ctx:            context.Background(),
+		AppState:           initial,
+		service:            service,
+		lastText:           text,
+		sourceLang:         sourceLang,
+		targetLang:         targetLang,
+		clipboard:          osc52ClipboardWrite,
+		textArea:           ta,
+		inputInitial:       inputInitial,
+		displayMode:        displayMode,
+		keyMap:             km,
+		theme:              theme,
+		selectedRecord:     len(initial.Records) - 1,
+		clickRecord:        -1,
+		ctx:                context.Background(),
+		directiveDelimiter: delimiter,
 	}
 
 	if inputInitial {
@@ -147,6 +157,35 @@ func (m Model) WithNavigation(cfg config.NavigationConfig) Model {
 func (m Model) WithSpeaker(s Speaker) Model {
 	m.speaker = s
 	return m
+}
+
+// WithDirectiveDelimiter configures the delimiter used to parse inline
+// translation directives in input mode and live preview. An empty delimiter is
+// ignored so the model keeps its current delimiter.
+func (m Model) WithDirectiveDelimiter(delim string) Model {
+	if delim != "" {
+		m.directiveDelimiter = delim
+	}
+	return m
+}
+
+// WithInitialAllowDirective controls whether the startup text passed to New
+// may be parsed for inline directives. Defaults to false so piped stdin,
+// Wayland selection, and OCR text stay verbatim while CLI positional arguments
+// can opt in.
+func (m Model) WithInitialAllowDirective(allow bool) Model {
+	m.initialAllowDirective = allow
+	return m
+}
+
+func (m Model) activeDirectiveDelimiter() string {
+	if m.directiveDelimiter != "" {
+		return m.directiveDelimiter
+	}
+	if m.service != nil && m.service.DirectiveDelimiter() != "" {
+		return m.service.DirectiveDelimiter()
+	}
+	return core.DefaultDirectiveDelimiter
 }
 
 func (m Model) followViewport() bool {
@@ -310,6 +349,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case ttsNoticeExpiredMsg:
 		return m.handleTTSNoticeExpired(msg)
+
+	case directiveNoticeExpiredMsg:
+		return m.handleDirectiveNoticeExpired(msg)
 	}
 
 	return m, nil
@@ -370,7 +412,8 @@ func (m Model) handleInitialTranslation() (Model, tea.Cmd) {
 	}
 	m.Loading = true
 	m = m.recalcViewportHeight()
-	return m.startTranslation(m.lastText, m.sourceLang, m.targetLang)
+	req, parsed := m.prepareTranslationRequest(m.lastText, m.sourceLang, m.targetLang, m.initialAllowDirective)
+	return m.startPreparedTranslation(req, parsed.RawDirective)
 }
 
 func newViewport(width, height int) viewport.Model {
@@ -567,15 +610,51 @@ func (m Model) mouseInHistoryViewport(mouse tea.Mouse) bool {
 		mouse.Y < m.headerHeight()+m.viewport.Height()
 }
 
+func (m Model) prepareTranslationRequest(rawText, srcLang, tgtLang string, allowDirective bool) (translator.TranslationRequest, core.ParsedInput) {
+	if m.service != nil && (m.directiveDelimiter == "" || m.directiveDelimiter == m.service.DirectiveDelimiter()) {
+		return m.service.PrepareRequest(rawText, srcLang, tgtLang, allowDirective)
+	}
+	var parsed core.ParsedInput
+	if allowDirective {
+		parsed = core.ParseDirective(rawText, m.activeDirectiveDelimiter())
+	} else {
+		parsed = core.ParsedInput{Text: rawText}
+	}
+	defaultTarget := core.ResolveTargetLang(tgtLang, parsed.Text)
+	req := translator.TranslationRequest{
+		Text:              parsed.Text,
+		SourceLang:        srcLang,
+		TargetLang:        defaultTarget,
+		DefaultTargetLang: defaultTarget,
+		Instruction:       parsed.Instruction,
+	}
+	if parsed.TargetLang != "" {
+		req.TargetLang = parsed.TargetLang
+	}
+	return req, parsed
+}
+
 func (m Model) startTranslation(text, srcLang, tgtLang string) (Model, tea.Cmd) {
-	return m, m.translateTextWithID(nextRequestID(), text, srcLang, tgtLang)
+	return m.startPreparedTranslation(translator.TranslationRequest{
+		Text:       text,
+		SourceLang: srcLang,
+		TargetLang: tgtLang,
+	}, "")
+}
+
+func (m Model) startPreparedTranslation(req translator.TranslationRequest, directive string) (Model, tea.Cmd) {
+	return m, m.translatePreparedWithID(nextRequestID(), req, directive)
 }
 
 func (m Model) translateText(text, srcLang, tgtLang string) tea.Cmd {
-	return m.translateTextWithID(nextRequestID(), text, srcLang, tgtLang)
+	return m.translatePreparedWithID(nextRequestID(), translator.TranslationRequest{
+		Text:       text,
+		SourceLang: srcLang,
+		TargetLang: tgtLang,
+	}, "")
 }
 
-func (m Model) translateTextWithID(requestID, text, srcLang, tgtLang string) tea.Cmd {
+func (m Model) translatePreparedWithID(requestID string, req translator.TranslationRequest, directive string) tea.Cmd {
 	ctx := m.translationContext()
 	svc := m.service
 	return func() tea.Msg {
@@ -583,11 +662,7 @@ func (m Model) translateTextWithID(requestID, text, srcLang, tgtLang string) tea
 			seq       uint64
 			isCurrent bool
 		)
-		result, err := svc.TranslateWithHooks(ctx, translator.TranslationRequest{
-			Text:       text,
-			SourceLang: srcLang,
-			TargetLang: tgtLang,
-		}, core.TranslateHooks{
+		result, err := svc.TranslateWithHooks(ctx, req, core.TranslateHooks{
 			OnStart: func(s uint64) {
 				seq = s
 			},
@@ -609,23 +684,30 @@ func (m Model) translateTextWithID(requestID, text, srcLang, tgtLang string) tea
 		}
 		if err != nil {
 			return core.TranslationErrorMsg{
-				Seq:        seq,
-				RequestID:  requestID,
-				Source:     text,
-				Error:      err.Error(),
-				SourceLang: srcLang,
-				TargetLang: tgtLang,
+				Seq:               seq,
+				RequestID:         requestID,
+				Source:            req.Text,
+				Error:             err.Error(),
+				SourceLang:        req.SourceLang,
+				TargetLang:        req.TargetLang,
+				Directive:         directive,
+				DefaultTargetLang: req.DefaultTargetLang,
+				Instruction:       req.Instruction,
 			}
 		}
 		return core.TranslationResultMsg{
-			Seq:         seq,
-			RequestID:   requestID,
-			Source:      text,
-			Translation: result.Translation,
-			SourceLang:  srcLang,
-			TargetLang:  result.TargetLang,
-			Provider:    result.Provider,
-			Model:       result.Model,
+			Seq:              seq,
+			RequestID:        requestID,
+			Source:           req.Text,
+			Translation:      result.Translation,
+			SourceLang:       req.SourceLang,
+			TargetLang:       result.TargetLang,
+			Provider:         result.Provider,
+			Model:            result.Model,
+			Directive:        directive,
+			DirectiveIgnored: result.DirectiveIgnored,
+			DirectiveNotice:  result.DirectiveNotice,
+			UsedFallback:     result.UsedFallback,
 		}
 	}
 }

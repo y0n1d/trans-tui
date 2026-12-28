@@ -187,6 +187,9 @@ func TestDefaultConfigIsNormalized(t *testing.T) {
 	if cfg.Translation.SystemPrompt != DefaultSystemPrompt {
 		t.Errorf("system_prompt not normalized")
 	}
+	if cfg.Translation.DirectiveDelimiter != DefaultDirectiveDelimiter {
+		t.Errorf("directive_delimiter = %q, want %q", cfg.Translation.DirectiveDelimiter, DefaultDirectiveDelimiter)
+	}
 	if cfg.OCR.Provider != "baidu" || cfg.OCR.Timeout != 30 || cfg.OCR.Baidu.BaseURL != DefaultBaiduOCRBaseURL {
 		t.Errorf("ocr defaults not normalized: %+v", cfg.OCR)
 	}

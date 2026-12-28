@@ -109,6 +109,14 @@ target_lang = "auto"
 # fingerprint).
 # system_prompt = """You are a professional translator. Translate the user's text accurately and naturally."""
 
+# Delimiter separating source text from an optional inline directive
+# (e.g. "你好 | ja" or "hello | 简写"). Supports both single-character
+# (e.g. "|") and multi-character (e.g. "||", ">>", "::") delimiters.
+# Escape a literal delimiter with a backslash (e.g. "\|"); newlines and "\"
+# cannot appear in the delimiter itself. Empty string uses the default "|".
+# Part of the config fingerprint (changing it requires restarting the server).
+directive_delimiter = "|"
+
 # --- OCR configuration ---
 # [ocr]
 # provider = "baidu"

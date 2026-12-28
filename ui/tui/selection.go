@@ -788,13 +788,12 @@ func (m Model) renderTopBorderLine(record core.TranslationRecord, outerWidth int
 	rightChar := borders.TopRight
 	horizChar := borders.Top
 
-	var label string
+	var baseLabel string
 	if record.TargetLang == "" && record.SourceLang != "" {
-		label = fmt.Sprintf("[%s]", record.SourceLang)
+		baseLabel = fmt.Sprintf("[%s]", record.SourceLang)
 	} else {
-		label = fmt.Sprintf("[%s] → [%s]", record.SourceLang, record.TargetLang)
+		baseLabel = fmt.Sprintf("[%s] → [%s]", record.SourceLang, record.TargetLang)
 	}
-	labelWidth := xansi.StringWidth(label)
 
 	// Available space between the corner characters.
 	avail := outerWidth
@@ -805,6 +804,9 @@ func (m Model) renderTopBorderLine(record core.TranslationRecord, outerWidth int
 	if dashCount < 0 {
 		dashCount = 0
 	}
+
+	label := buildTopBorderLabel(baseLabel, record.Directive, record.DirectiveIgnored, dashCount)
+	labelWidth := xansi.StringWidth(label)
 
 	borderTextStyle := recordBorderTextStyle(recStyle)
 
@@ -829,6 +831,65 @@ func (m Model) renderTopBorderLine(record core.TranslationRecord, outerWidth int
 		label +
 		strings.Repeat(string(horizChar), rightDashes) +
 		string(rightChar))
+}
+
+// buildTopBorderLabel formats the card top-border label, preserving baseLabel
+// byte-identically when directive is empty. When directive is non-empty, it
+// appends " · <directive>" (and " (ignored)" if ignored), truncating the
+// directive text cleanly to fit within maxWidth while keeping the language
+// pair visible.
+func buildTopBorderLabel(baseLabel, directive string, ignored bool, maxWidth int) string {
+	if directive == "" {
+		return baseLabel
+	}
+	dir := sanitizeSingleLine(directive)
+	if dir == "" {
+		return baseLabel
+	}
+
+	baseW := xansi.StringWidth(baseLabel)
+	if baseW > maxWidth {
+		return baseLabel
+	}
+
+	const sep = " · "
+	sepW := xansi.StringWidth(sep)
+	suffix := ""
+	suffixW := 0
+	if ignored {
+		suffix = " (ignored)"
+		suffixW = xansi.StringWidth(suffix)
+	}
+
+	full := baseLabel + sep + dir + suffix
+	if xansi.StringWidth(full) <= maxWidth {
+		return full
+	}
+
+	// Prefer leaving at least one horizontal border dash on each side when
+	// truncating so the border frame stays visually balanced; fall back to
+	// full maxWidth when tight.
+	budget := maxWidth - 2
+	availDir := budget - baseW - sepW - suffixW
+	if availDir < 2 {
+		budget = maxWidth
+		availDir = budget - baseW - sepW - suffixW
+	}
+
+	if availDir >= 2 {
+		truncDir := strings.TrimSpace(xansi.Truncate(dir, availDir, "…"))
+		if truncDir != "" && truncDir != "…" {
+			candidate := baseLabel + sep + truncDir + suffix
+			if xansi.StringWidth(candidate) <= maxWidth {
+				return candidate
+			}
+		}
+	}
+
+	if ignored && baseW+suffixW <= maxWidth {
+		return baseLabel + suffix
+	}
+	return baseLabel
 }
 
 // renderBottomBorderLine builds the bottom border line of a card with the

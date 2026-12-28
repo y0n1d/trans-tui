@@ -484,6 +484,11 @@ func TestDeepL_TargetLangNormalization(t *testing.T) {
 		{name: "explicit en-us preserved", sourceLang: "zh", targetLang: "en-us", wantSource: "ZH", wantTarget: "EN-US"},
 		{name: "explicit EN-US preserved", sourceLang: "zh", targetLang: "EN-US", wantSource: "ZH", wantTarget: "EN-US"},
 		{name: "source en stays EN while target zh becomes ZH", sourceLang: "en", targetLang: "zh", wantSource: "EN", wantTarget: "ZH"},
+		{name: "bare pt maps to PT-PT", sourceLang: "auto", targetLang: "pt", wantSource: "", wantTarget: "PT-PT"},
+		{name: "zh-cn maps to ZH-HANS", sourceLang: "en", targetLang: "zh-cn", wantSource: "EN", wantTarget: "ZH-HANS"},
+		{name: "zh-tw maps to ZH-HANT", sourceLang: "en", targetLang: "zh-tw", wantSource: "EN", wantTarget: "ZH-HANT"},
+		{name: "zh-hans preserved", sourceLang: "en", targetLang: "zh-hans", wantSource: "EN", wantTarget: "ZH-HANS"},
+		{name: "zh-hant preserved", sourceLang: "en", targetLang: "zh-hant", wantSource: "EN", wantTarget: "ZH-HANT"},
 		{name: "other target lang preserved", sourceLang: "auto", targetLang: "pt-br", wantSource: "", wantTarget: "PT-BR"},
 	}
 
@@ -554,4 +559,69 @@ func TestDeepL_NoTranslationsResponse(t *testing.T) {
 	if !containsSubstr(err.Error(), "no translations") {
 		t.Errorf("expected 'no translations' in error, got: %s", err.Error())
 	}
+}
+
+func TestDeepL_DirectiveHandlingAndTargetLang(t *testing.T) {
+	var receivedReq deeplRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&receivedReq); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(deeplResponse{
+			Translations: []deeplTranslation{{Text: "Bonjour"}},
+		})
+	}))
+	defer server.Close()
+
+	t.Setenv("DEEPL_DIRECTIVE_KEY", "test-key")
+	provider := &DeepLProvider{
+		baseURL:   server.URL,
+		apiKeyEnv: "DEEPL_DIRECTIVE_KEY",
+		client:    &http.Client{Timeout: 5 * time.Second},
+	}
+
+	t.Run("without instruction keeps DirectiveIgnored false", func(t *testing.T) {
+		res, err := provider.Translate(context.Background(), TranslationRequest{
+			Text:       "你好",
+			SourceLang: "zh",
+			TargetLang: "fr",
+		})
+		if err != nil {
+			t.Fatalf("Translate: %v", err)
+		}
+		if res.TargetLang != "fr" {
+			t.Errorf("TargetLang = %q, want %q", res.TargetLang, "fr")
+		}
+		if res.DirectiveIgnored {
+			t.Errorf("DirectiveIgnored = true, want false")
+		}
+		if res.DirectiveNotice != "" {
+			t.Errorf("DirectiveNotice = %q, want empty", res.DirectiveNotice)
+		}
+	})
+
+	t.Run("with instruction translates cleanly and marks DirectiveIgnored", func(t *testing.T) {
+		res, err := provider.Translate(context.Background(), TranslationRequest{
+			Text:        "你好",
+			SourceLang:  "zh",
+			TargetLang:  "fr",
+			Instruction: "简写",
+		})
+		if err != nil {
+			t.Fatalf("Translate: %v", err)
+		}
+		if len(receivedReq.Text) != 1 || receivedReq.Text[0] != "你好" || receivedReq.TargetLang != "FR" {
+			t.Errorf("unexpected wire request: %+v", receivedReq)
+		}
+		if res.TargetLang != "fr" {
+			t.Errorf("TargetLang = %q, want %q", res.TargetLang, "fr")
+		}
+		if !res.DirectiveIgnored {
+			t.Errorf("DirectiveIgnored = false, want true")
+		}
+		if res.DirectiveNotice == "" {
+			t.Errorf("expected non-empty DirectiveNotice")
+		}
+	})
 }

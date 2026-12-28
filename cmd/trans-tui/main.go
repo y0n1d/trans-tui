@@ -26,11 +26,13 @@ type cliOptions struct {
 	action       cliAction
 	inputInitial bool
 	displayMode  bool
+	noDirectives bool
+	targetLang   string
 	cfgPath      string
 	textParts    []string
-	// parseErr is set when the command line is malformed (currently only a
-	// -c/--config flag with no following argument). main reports it on stderr
-	// and exits non-zero; it is not an error in the flags' values.
+	// parseErr is set when the command line is malformed (e.g. -c/--config or
+	// -t/--target with no following argument). main reports it on stderr and
+	// exits non-zero; it is not an error in the flags' values.
 	parseErr error
 }
 
@@ -41,11 +43,12 @@ func (o cliOptions) text() string {
 }
 
 // parseArgs parses the command line exactly as the shipped CLI behaves:
-//   - no arguments means "piped stdin or usage" (handled by resolveText),
+//   - no arguments means "piped stdin or usage" (handled by resolveInput),
 //   - -h/--help, -v/--version and --check-running are recognized only when
 //     they are the first argument,
-//   - -i/--input, --display and -c/--config (which consumes the next
-//     argument) are flags; every other argument is positional text.
+//   - -i/--input, --display, --no-directives, -t/--target and -c/--config
+//     (the latter two consuming the next argument) are flags; every other
+//     argument is positional text.
 func parseArgs(args []string) cliOptions {
 	if len(args) > 0 {
 		switch args[0] {
@@ -71,6 +74,15 @@ func parseArgs(args []string) cliOptions {
 			opts.inputInitial = true
 		case "--display":
 			opts.displayMode = true
+		case "--no-directives":
+			opts.noDirectives = true
+		case "-t", "--target":
+			if i+1 < len(args) {
+				opts.targetLang = strings.TrimSpace(args[i+1])
+				i++ // skip the value
+			} else {
+				opts.parseErr = fmt.Errorf("%s requires an argument", args[i])
+			}
 		case "-c", "--config":
 			if i+1 < len(args) {
 				opts.cfgPath = args[i+1]
@@ -88,18 +100,32 @@ func parseArgs(args []string) cliOptions {
 	return opts
 }
 
-// resolveText applies the documented input-source priority: positional text
+// resolveInput applies the documented input-source priority: positional text
 // first, otherwise piped stdin — and stdin is only read when there is no text
-// and input mode was not requested. An empty result means "no input".
-func resolveText(opts cliOptions) string {
-	text := opts.text()
-	if text != "" || opts.inputInitial {
-		return text
+// and input mode was not requested. An empty text means "no input".
+//
+// Inline directives are allowed only for positional CLI arguments unless
+// --no-directives is set. Piped stdin always returns allowDirective=false to
+// protect external raw text (Wayland selections, OCR, shell pipes) containing
+// the delimiter from accidental parsing.
+func resolveInput(opts cliOptions) (text string, allowDirective bool) {
+	if text = opts.text(); text != "" {
+		return text, !opts.noDirectives
+	}
+	if opts.inputInitial {
+		return "", false
 	}
 	if !isStdinPiped() {
-		return ""
+		return "", false
 	}
-	return strings.TrimSpace(readStdin())
+	return strings.TrimSpace(readStdin()), false
+}
+
+// resolveText applies the documented input-source priority and returns the
+// resolved text.
+func resolveText(opts cliOptions) string {
+	text, _ := resolveInput(opts)
+	return text
 }
 
 func main() {
@@ -107,18 +133,20 @@ func main() {
 
 	if opts.parseErr != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", opts.parseErr)
-		fmt.Fprintf(os.Stderr, "Usage: trans-tui [-i] [--display] [-c config] <text>\n")
+		fmt.Fprintf(os.Stderr, "Usage: trans-tui [-i] [--display] [-t lang] [--no-directives] [-c config] <text>\n")
 		os.Exit(2)
 	}
 
 	if opts.action == actionHelp {
-		fmt.Println("Usage: trans-tui [-i] [--display] [-c config] <text>")
+		fmt.Println("Usage: trans-tui [-i] [--display] [-t lang] [--no-directives] [-c config] <text>")
 		fmt.Println("       echo \"text\" | trans-tui")
 		fmt.Println("Translate text using a pluggable translation provider.")
 		fmt.Println()
 		fmt.Println("Options:")
 		fmt.Println("  -i, --input        Open input mode on startup")
 		fmt.Println("  --display          Display text without translation (for OCR results)")
+		fmt.Println("  -t, --target LANG  Override target language for this invocation")
+		fmt.Println("  --no-directives    Disable inline directive parsing for this invocation")
 		fmt.Println("  --check-running    Exit 0 if server is running, 1 otherwise (for launchers)")
 		fmt.Println("  -c, --config PATH  Path to config file (default: $XDG_CONFIG_HOME/trans-tui/config.toml)")
 		fmt.Println("  -v, --version      Show version")
@@ -127,6 +155,10 @@ func main() {
 		fmt.Println("  1. Positional argument: trans-tui \"Hello world\"")
 		fmt.Println("  2. Piped stdin:         echo \"Hello\" | trans-tui")
 		fmt.Println("  3. Interactive input:   trans-tui -i")
+		fmt.Println()
+		fmt.Println("Inline directives (positional arguments and interactive input mode):")
+		fmt.Println("  trans-tui \"Hello world | ja formal\"")
+		fmt.Println("  Piped stdin disables directives by default; pass --no-directives to disable explicitly.")
 		fmt.Println()
 		fmt.Println("Display mode (for OCR/pipeline use):")
 		fmt.Println("  trans-ocr - | trans-tui --display")
@@ -153,10 +185,10 @@ func main() {
 		os.Exit(1)
 	}
 
-	text := resolveText(opts)
+	text, allowDirective := resolveInput(opts)
 
 	if text == "" && !opts.inputInitial {
-		fmt.Fprintf(os.Stderr, "Usage: trans-tui [-i] [--display] [-c config] <text>\n")
+		fmt.Fprintf(os.Stderr, "Usage: trans-tui [-i] [--display] [-t lang] [--no-directives] [-c config] <text>\n")
 		fmt.Fprintf(os.Stderr, "       echo \"text\" | trans-tui\n")
 		os.Exit(1)
 	}
@@ -167,7 +199,13 @@ func main() {
 		os.Exit(1)
 	}
 
-	runtime.Run(text, opts.inputInitial, opts.displayMode, cfg)
+	runtime.RunWithOptions(runtime.RunOptions{
+		Text:           text,
+		InputInitial:   opts.inputInitial,
+		DisplayMode:    opts.displayMode,
+		TargetLang:     opts.targetLang,
+		AllowDirective: allowDirective,
+	}, cfg)
 }
 
 // isStdinPiped returns true if stdin is connected to a pipe or file

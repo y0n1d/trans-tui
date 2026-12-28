@@ -119,6 +119,7 @@ model = "argos"
 source_lang = "auto"
 target_lang = "auto"
 system_prompt = "p"
+directive_delimiter = "||"
 
 [ocr]
 provider = "baidu"

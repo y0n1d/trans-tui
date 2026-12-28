@@ -374,3 +374,68 @@ func TestGoogle_Translate_InvalidURLRedactsAPIKey(t *testing.T) {
 		t.Fatalf("error leaked API key on invalid URL: %v", err)
 	}
 }
+
+func TestGoogle_Translate_DirectiveHandlingAndTargetLang(t *testing.T) {
+	var receivedReq googleRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&receivedReq); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(googleResponse{
+			Data: struct {
+				Translations []googleTranslation `json:"translations"`
+			}{
+				Translations: []googleTranslation{{TranslatedText: "こんにちは"}},
+			},
+		})
+	}))
+	defer server.Close()
+
+	t.Setenv("TEST_GOOGLE_DIRECTIVE_KEY", "test-key")
+	provider := NewGoogleProvider(server.URL, "TEST_GOOGLE_DIRECTIVE_KEY", 5, true)
+
+	t.Run("without instruction keeps DirectiveIgnored false", func(t *testing.T) {
+		res, err := provider.Translate(context.Background(), TranslationRequest{
+			Text:       "你好",
+			SourceLang: "zh",
+			TargetLang: "ja",
+		})
+		if err != nil {
+			t.Fatalf("Translate: %v", err)
+		}
+		if res.TargetLang != "ja" {
+			t.Errorf("TargetLang = %q, want %q", res.TargetLang, "ja")
+		}
+		if res.DirectiveIgnored {
+			t.Errorf("DirectiveIgnored = true, want false")
+		}
+		if res.DirectiveNotice != "" {
+			t.Errorf("DirectiveNotice = %q, want empty", res.DirectiveNotice)
+		}
+	})
+
+	t.Run("with instruction translates cleanly and marks DirectiveIgnored", func(t *testing.T) {
+		res, err := provider.Translate(context.Background(), TranslationRequest{
+			Text:        "你好",
+			SourceLang:  "zh",
+			TargetLang:  "ja",
+			Instruction: "更正式",
+		})
+		if err != nil {
+			t.Fatalf("Translate: %v", err)
+		}
+		if receivedReq.Q != "你好" || receivedReq.Target != "ja" {
+			t.Errorf("unexpected wire request: %+v", receivedReq)
+		}
+		if res.TargetLang != "ja" {
+			t.Errorf("TargetLang = %q, want %q", res.TargetLang, "ja")
+		}
+		if !res.DirectiveIgnored {
+			t.Errorf("DirectiveIgnored = false, want true")
+		}
+		if res.DirectiveNotice == "" {
+			t.Errorf("expected non-empty DirectiveNotice")
+		}
+	})
+}

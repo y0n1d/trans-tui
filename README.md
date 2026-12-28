@@ -19,6 +19,7 @@ A lightweight, on-demand terminal translation tool with an interactive Bubble Te
 - **Mouse selection & clipboard** — drag-select source, translation, or OCR text to auto-copy via OSC52 (`stderr`, works over SSH); plain click locks a card for `c` (`copy_record`)
 - **Pluggable providers** — OpenAI-compatible (including keyless local servers), Google Translate, DeepL, LibreTranslate, local `command`, and automatic `[provider.fallback]`
 - **Auto language detection** — Chinese input translates to English, everything else to Chinese
+- **Inline translation directives** — append `| <lang/instruction>` in TUI input or CLI text to override the target language or add LLM instructions (configurable delimiter, live preview, online-only with safe fallback degradation)
 - **Optional modular extensions** — standalone OCR CLI (`trans-ocr`), external local English TTS hook (`[tts]`), offline Argos / local LLM fallback, and optional Wayland compositor scripts
 
 ## Minimal Core vs. Optional Extensions
@@ -62,10 +63,14 @@ go install github.com/y0n1d/trans-tui/cmd/trans-ocr@latest
 
 ## Usage
 
-Translate text directly:
+Translate text directly (optionally with an inline directive or `-t`/`--target`):
 
 ```bash
 trans-tui "Hello world"
+trans-tui "今天天气不错 | ja"
+trans-tui "把这段话翻译一下 | 简写"
+trans-tui -t ja "你好"
+trans-tui --no-directives "cat a | grep b"
 ```
 
 Pipe text via stdin:
@@ -112,6 +117,8 @@ trans-tui --check-running -c /path/to/config.toml
 | Flag | Description |
 |------|-------------|
 | `-i`, `--input` | Open interactive input mode on startup |
+| `-t`, `--target LANG` | Override target language for this invocation (e.g. `trans-tui -t ja "你好"`) |
+| `--no-directives` | Disable inline directive parsing for this invocation |
 | `--display` | Display text without translating (e.g. OCR output) |
 | `-c`, `--config PATH` | Use a custom config file instead of the default path |
 | `--check-running` | Exit `0` if a server is running, `1` otherwise (first argument only; accepts `-c`/`--config`) |
@@ -119,6 +126,25 @@ trans-tui --check-running -c /path/to/config.toml
 | `-v`, `--version` | Show version and exit (first argument only) |
 
 **Input resolution:** positional text wins over everything (including `-i` and piped stdin); when `-i`/`--input` is given without positional text, interactive input opens immediately without reading piped stdin; otherwise piped stdin is read when present.
+
+### Inline Translation Directives
+
+In TUI manual input (`,` or `-i`) and CLI positional text (`trans-tui "text | directive"`), you can append the configured delimiter (default `|`) followed by a target language and/or a free-form instruction:
+
+- **Target language override** (all online providers: `openai-compatible`, `google`, `deepl`, `libretranslate`):
+  - `今天天气不错 | ja`
+  - `今天天气不错 | 日语`
+  - `Hello | fr`
+- **Free-form LLM instructions** (`openai-compatible` only):
+  - `把这段话翻译一下 | 简写`
+  - `你好 | 日语 简写`
+  - `今天开会 | 翻译成日语并更正式`
+- **Escaping a literal delimiter** — prefix with `\` to keep the delimiter as normal text (e.g. `cat a \| grep b`, or `\||` when `directive_delimiter = "||"`).
+- **Safety guard for piped text** — piped stdin (including Wayland `contrib/selection-translate.sh` and `contrib/grim-ocr-translate.sh`) does **not** parse inline directives by default, so shell pipes, Markdown tables, code, and OCR output containing `|` are never truncated. For CLI positional calls, pass `--no-directives` to disable parsing for that invocation.
+- **Live preview** — while typing in TUI input mode, the status bar previews the detected target language and/or directive before you submit.
+- **Online-only & provider degradation**:
+  - **Offline fallback** (e.g. local Argos `command` provider) — directives are online-only. When offline fallback handles a request, `trans-tui` strips the instruction, reverts any directive-overridden target language back to the default auto target (`en`/`zh`), continues translating normally, and notifies you in the TUI status bar and card top border (`ignored`).
+  - **Online non-LLM providers** (`google`, `deepl`, `libretranslate`) — honor structured target-language overrides (e.g. `| ja`) and ignore free-form instructions with a status-bar notice while continuing to translate.
 
 ## Configuration
 
@@ -169,6 +195,19 @@ configured base prompt
 
 Omitting the field — or setting it to `""` — uses the built-in default prompt. The field only affects providers that accept an LLM system prompt, currently `openai-compatible` (including when used as `[provider.fallback]`); `google`, `deepl`, `libretranslate`, and `command` ignore it. Because the prompt is fixed when the server starts, it participates in the IPC config fingerprint: restart the running server after changing it.
 
+#### `directive_delimiter`
+
+`[translation].directive_delimiter` configures the delimiter separating source text from an optional inline directive (see [Inline Translation Directives](#inline-translation-directives)). It defaults to `"|"` (omitting the field or setting it to `""` uses `"|"`).
+
+```toml
+[translation]
+directive_delimiter = "|"    # or multi-character, e.g. "||", ">>", "::", " -> "
+```
+
+- Accepts any single-character or multi-character string (for example `"|"`, `"||"`, `">>"`, `"::"`, `" -> "`).
+- Must **not** be whitespace-only, and must **not** contain newlines (`\n`, `\r`) or `\` (since `\` escapes a literal delimiter).
+- Participates in the IPC config fingerprint: restart a running `trans-tui` instance after changing it.
+
 #### `[provider.fallback]`
 
 You can configure an optional fallback provider under `[provider.fallback]` so `trans-tui` automatically switches to a local or secondary backend when the primary provider is unavailable (for example, when offline). `[provider.fallback].proxy` defaults to `true` (set `proxy = false` for local backends) and `timeout` defaults to `30`.
@@ -188,6 +227,7 @@ Fallback behavior:
 
 - **When it triggers** — network / connection errors (DNS failures, connection refused/reset/unreachable, unexpected EOF), timeouts (HTTP connect/request timeout or `command` timeout), and transient HTTP status codes (`5xx`, `408`, `429`).
 - **When it is skipped** — user cancellation or supersession by a newer request, missing API key environment variables, all other HTTP `4xx` errors (`400`, `401`, `403`, `404`, `422`, etc.) and non-200 `<400` responses, JSON decode / empty translation / >1 MiB body errors, and non-timeout `command` exit failures or missing executables.
+- **Inline directives** — inline directives are online-only. When offline fallback handles a request, `trans-tui` strips the instruction, reverts any directive-overridden target language back to the default auto target (`en`/`zh`), continues translating normally, and notifies you in the TUI status bar and card top border (`ignored`).
 - **UI indicator** — results produced by the fallback provider append `(fallback)` to the model label on the card's bottom border (e.g. `argos (fallback)`, or `<provider> (fallback)` when the provider has no model name).
 - **Config fingerprint** — `[provider.fallback]` participates in the IPC config fingerprint. Leave `[provider.fallback]` omitted (or `type = ""`) to disable fallback.
 
@@ -275,7 +315,7 @@ Each sub-section (`header`, `status_bar`, `record`, `source`, `translation`, `er
 
 The Unix socket lives at `$XDG_RUNTIME_DIR/trans-tui.sock` (falling back to `$TMPDIR/trans-tui/trans-tui.sock`). When a second `trans-tui` invocation connects to a running server, it compares a SHA-256 config fingerprint and refuses to attach on mismatch:
 
-- **Included in fingerprint**: active primary `[provider]` settings, active `[provider.fallback]` settings, `[appearance]`, `[keybindings]`, `[navigation]`, `[tts]`, and the resolved `[translation].system_prompt`.
+- **Included in fingerprint**: active primary `[provider]` settings, active `[provider.fallback]` settings, `[appearance]`, `[keybindings]`, `[navigation]`, `[tts]`, and the resolved `[translation].system_prompt` and `[translation].directive_delimiter`.
 - **Excluded from fingerprint**: `[translation].source_lang` / `target_lang` (sent with every request), `[ocr]`, and inactive provider sub-blocks.
 
 ## Providers

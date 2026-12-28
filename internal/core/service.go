@@ -15,10 +15,11 @@ import (
 var ErrSuperseded = errors.New("translation superseded by a newer request")
 
 type Service struct {
-	translator translator.Translator
-	mu         sync.Mutex
-	cancel     context.CancelCauseFunc
-	seq        uint64
+	translator         translator.Translator
+	mu                 sync.Mutex
+	cancel             context.CancelCauseFunc
+	seq                uint64
+	directiveDelimiter string
 }
 
 // TranslateHooks observes the start and completion edges of a single Translate
@@ -39,7 +40,60 @@ type TranslateHooks struct {
 }
 
 func NewService(t translator.Translator) *Service {
-	return &Service{translator: t}
+	return &Service{
+		translator:         t,
+		directiveDelimiter: DefaultDirectiveDelimiter,
+	}
+}
+
+// SetDirectiveDelimiter configures the delimiter used by PrepareRequest when
+// inline directive parsing is enabled. An empty delimiter disables directive
+// parsing.
+func (s *Service) SetDirectiveDelimiter(delimiter string) {
+	s.mu.Lock()
+	s.directiveDelimiter = delimiter
+	s.mu.Unlock()
+}
+
+// DirectiveDelimiter returns the currently configured inline directive
+// delimiter.
+func (s *Service) DirectiveDelimiter() string {
+	s.mu.Lock()
+	d := s.directiveDelimiter
+	s.mu.Unlock()
+	return d
+}
+
+// PrepareRequest builds a TranslationRequest from raw input text.
+//
+// When allowDirective is true, rawText is parsed via ParseDirective using the
+// service's configured delimiter; otherwise rawText is preserved verbatim
+// without directive parsing (protecting Wayland selection and OCR input).
+//
+// ResolveTargetLang is always evaluated against parsed.Text (never against the
+// directive suffix), and DefaultTargetLang records that resolved default so an
+// offline fallback provider can safely revert an online-only target language
+// override.
+func (s *Service) PrepareRequest(rawText, sourceLang, targetLang string, allowDirective bool) (translator.TranslationRequest, ParsedInput) {
+	var parsed ParsedInput
+	if allowDirective {
+		parsed = ParseDirective(rawText, s.DirectiveDelimiter())
+	} else {
+		parsed = ParsedInput{Text: rawText}
+	}
+
+	defaultTarget := ResolveTargetLang(targetLang, parsed.Text)
+	req := translator.TranslationRequest{
+		Text:              parsed.Text,
+		SourceLang:        sourceLang,
+		TargetLang:        defaultTarget,
+		DefaultTargetLang: defaultTarget,
+		Instruction:       parsed.Instruction,
+	}
+	if parsed.TargetLang != "" {
+		req.TargetLang = parsed.TargetLang
+	}
+	return req, parsed
 }
 
 func (s *Service) Translate(ctx context.Context, req translator.TranslationRequest) (translator.TranslationResult, error) {
@@ -48,6 +102,9 @@ func (s *Service) Translate(ctx context.Context, req translator.TranslationReque
 
 func (s *Service) TranslateWithHooks(ctx context.Context, req translator.TranslationRequest, hooks TranslateHooks) (translator.TranslationResult, error) {
 	req.TargetLang = ResolveTargetLang(req.TargetLang, req.Text)
+	if req.DefaultTargetLang == LangAuto {
+		req.DefaultTargetLang = ResolveTargetLang(LangAuto, req.Text)
+	}
 
 	var mySeq uint64
 	var cancel context.CancelCauseFunc
@@ -81,7 +138,7 @@ func (s *Service) TranslateWithHooks(ctx context.Context, req translator.Transla
 		if errors.Is(err, context.Canceled) && errors.Is(context.Cause(ctx), ErrSuperseded) {
 			err = ErrSuperseded
 		}
-	} else {
+	} else if result.TargetLang == "" {
 		result.TargetLang = req.TargetLang
 	}
 

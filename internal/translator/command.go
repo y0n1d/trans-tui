@@ -103,10 +103,17 @@ func (p *CommandProvider) Translate(ctx context.Context, req TranslationRequest)
 		return TranslationResult{}, fmt.Errorf("command translator: create stdout pipe: %w", err)
 	}
 
+	hadInstruction := strings.TrimSpace(req.Instruction) != ""
+	hadTargetOverride := req.DefaultTargetLang != "" && req.DefaultTargetLang != req.TargetLang
+	targetLang := req.TargetLang
+	if hadTargetOverride {
+		targetLang = req.DefaultTargetLang
+	}
+
 	stderrBuf := newLimitedBuffer(maxCommandStderrBytes)
 	cmd := exec.Command(p.config.Command[0], p.config.Command[1:]...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Env = buildCommandEnv(os.Environ(), req.SourceLang, req.TargetLang)
+	cmd.Env = buildCommandEnv(os.Environ(), req.SourceLang, targetLang)
 	cmd.Stdin = stdinR
 	cmd.Stdout = stdoutW
 	cmd.Stderr = stderrBuf
@@ -229,11 +236,17 @@ func (p *CommandProvider) Translate(ctx context.Context, req TranslationRequest)
 		model = filepath.Base(p.config.Command[0])
 	}
 
-	return TranslationResult{
+	res := TranslationResult{
 		Translation: translated,
 		Provider:    "command",
 		Model:       model,
-	}, nil
+		TargetLang:  targetLang,
+	}
+	if hadInstruction || hadTargetOverride {
+		res.DirectiveIgnored = true
+		res.DirectiveNotice = "offline provider: directive ignored"
+	}
+	return res, nil
 }
 
 // buildCommandEnv copies base while removing any pre-existing TRANS_SOURCE_LANG

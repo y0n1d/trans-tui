@@ -41,6 +41,10 @@ func TestExampleConfigLoads(t *testing.T) {
 		t.Errorf("translation.system_prompt = %q, want %q",
 			cfg.Translation.SystemPrompt, want.Translation.SystemPrompt)
 	}
+	if cfg.Translation.DirectiveDelimiter != want.Translation.DirectiveDelimiter {
+		t.Errorf("translation.directive_delimiter = %q, want %q",
+			cfg.Translation.DirectiveDelimiter, want.Translation.DirectiveDelimiter)
+	}
 	if cfg.TTS.Command != nil {
 		t.Errorf("tts.command = %v, want nil (disabled)", cfg.TTS.Command)
 	}
